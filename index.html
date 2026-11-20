@@ -22944,15 +22944,29 @@ function _updatePaBadge(ok) {
   else { badge.textContent = '미연결'; badge.className = 'text-xs font-bold px-2.5 py-1 rounded-full bg-brand-border text-brand-gray'; }
 }
 
-function savePlayautoKey() {
+async function savePlayautoKey() {
   const k = (document.getElementById('pa-api-key').value || '').trim();
   const a = (document.getElementById('pa-auth-key').value || '').trim();
   if (!k) { showAppAlert('입력 누락', 'API Key를 입력해주세요.', { type: 'warning' }); return; }
   if (!a) { showAppAlert('입력 누락', '솔루션 인증키를 입력해주세요.', { type: 'warning' }); return; }
   _savePaKey(k);
   _savePaAuth(a);
+  _paExtState = { ok: _paExtState.ok, at: _paExtState.at };
+  // 클라우드에 즉시 반영 — 디바운스(1.5초) 푸시가 끝나기 전에 새로고침/재로그인하면 예전 키가 클라우드에서 다시 내려와 덮어쓰는 문제 방지
+  let cloudMsg = '';
+  try {
+    const { data: { session } } = await _supabase.auth.getSession();
+    if (!session) {
+      cloudMsg = '\n(로그인 세션이 없어 클라우드에는 저장되지 않았습니다. 다시 로그인해 주세요.)';
+    } else {
+      const rows = [PA_KEY_LS, PA_AUTH_LS].map(key => ({ key, data: localStorage.getItem(key), updated_by: session.user.id }));
+      const { error } = await _supabase.from('gplan_kv').upsert(rows, { onConflict: 'key' });
+      if (error) cloudMsg = '\n(클라우드 저장 실패: ' + error.message + ')';
+    }
+  } catch (e) { cloudMsg = '\n(클라우드 저장 실패: ' + (e && e.message || e) + ')'; }
   _updatePaBadge(true);
-  showAppAlert('저장 완료', '플레이오토 API 설정이 저장되었습니다.', { type: 'success' });
+  const mask = v => v.slice(0, 6) + '…' + v.slice(-4) + ' (' + v.length + '자)';
+  showAppAlert('저장 완료', '플레이오토 API 설정이 저장되었습니다.\nAPI Key: ' + mask(k) + '\n솔루션 인증키: ' + mask(a) + cloudMsg, { type: cloudMsg ? 'warning' : 'success' });
 }
 
 // ── 플레이오토 API 를 "이 PC 의 크롬 확장" 으로 직접 호출 (플레이오토가 등록 IP 만 허용 → Vercel 유동 IP 는 e1403) ──
