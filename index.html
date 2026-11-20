@@ -24548,7 +24548,7 @@ function convertPaClaimsToReturns() {
         zip:      String(o.to_zipcd || ''),
         addr:     String(o.to_addr1 || '') + (o.to_addr2 ? ' ' + o.to_addr2 : ''),
         qty:      _claimGet(o, 'qty'),
-        itemName: _claimGet(o, 'itemName'),
+        itemName: _claimGet(o, 'skuName') || _claimGet(o, 'itemName'),   // 품목명(SKU상품명) 우선 — 없으면 상품명
         sku:      _claimGet(o, 'sku'),                  // SKU 도 같이 저장 — 재고 복원 시 우선 매칭
         skuName:  _claimGet(o, 'skuName'),
         shipType: '',
@@ -24566,64 +24566,92 @@ function convertPaClaimsToReturns() {
         _uploadedAt: stamp,
         _key: `${stamp}_pa_${i}_${Math.random().toString(36).slice(2, 6)}`,
         _fromPaClaim: true,
+        _fromUpload: true,   // 업로드 데이터에 음수 행으로 반영되므로 반품금액 이중차감 방지
       }));
       const all = _loadReturns();
       all.push(...newRows);
       _saveReturns(all);
       if (typeof _refreshReturnKpi === 'function') _refreshReturnKpi();
 
-      // ── 업로드 데이터에도 같은 행 추가 (매출장부 표/검색용) ───────────────
-      // 매출장부 KPI 가 _loadReturns 로 자동 차감하므로 양수로 추가해도 합산 결과는 상쇄됨
+      // ── 업로드 데이터에도 음수 행으로 추가 (업로드 데이터 화면의 [반품] 처리와 동일 규칙) ──
+      //   반품: 수량/단가/공급가/원가 음수, 마진 = 원래 마진의 반대부호 / 교환: 값 0, 마진 0
       let uploadAdded = 0;
       try {
-        const _claimDate = o => {
-          // 출고완료일(invoice_time) 우선, 없으면 주문일(wdate)
-          const cand = o.invoice_time || o.invoice_send_time || o.wdate || o.order_date || '';
-          return String(cand).slice(0, 10);
+        const _now = new Date();
+        const todayDate = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
+        const existing = _loadUploadData();
+        // 원본 매출 행(양수)에서 거래처/사이트를 찾아 채움 — 수령자 + 품목코드 일치
+        const _findOrig = (rcv, code) => {
+          if (!rcv || !code) return null;
+          for (let k = existing.length - 1; k >= 0; k--) {
+            const r = existing[k];
+            if (!r || r._isReturn || r._fromPaClaim) continue;
+            if (String(r.receiver || '').trim() === rcv && String(r.itemCode || r.skuCode || '').trim() === code && Number(r.qty) > 0) return r;
+          }
+          return null;
         };
         const uploadRows = returnable.map((o, i) => {
           const status = _paClaimStatusOf(o);
           const isReturn = /반품/.test(status);
           const isExchange = /교환|맞교환/.test(status);
           const tag = isReturn ? '반품' : (isExchange ? '교환' : '클레임');
+          const rcv = String(o.to_name || o.receiver || '').trim();
+          const code = String(_claimGet(o, 'sku') || '').trim();
+          const orig = _findOrig(rcv, code);
+          const qty = Math.abs(Number(_claimGet(o, 'qty')) || 1);
+          const price = Number(_claimGet(o, 'price')) || 0;
+          const supply = Number(_claimGet(o, 'supply')) || 0;
+          const cost = Number(_claimGet(o, 'cost')) || 0;
+          const shipCost = Number(_claimGet(o, 'shipCost')) || 0;
+          const origMargin = supply - cost - shipCost;
+          const neg = isReturn;   // 반품만 음수. 교환은 0, 그 외(클레임)도 음수 처리하지 않음
+          const baseSite = String((orig && orig.site) || o.shop_name || o.shop_id || o.shop || '').trim();
+          const retKey = newRows[i] && newRows[i]._key;
           return {
-            date:        _claimDate(o),
+            date:        todayDate,                           // 반품 처리한 오늘 날짜 (업로드 데이터 [반품] 처리와 동일)
             orderNo:     String(o.shop_ord_no || o.bundle_no || o.ord_no || ''),
+            vendor:      (orig && orig.vendor) || '',
+            site:        baseSite ? `${baseSite} (${tag})` : tag,
             shop:        String(o.shop_name || o.shop_id || o.shop || ''),
             status:      status || tag,
             shipCode:    '',
             shipName:    '',
-            vendorCode:  '',
-            vendorName:  '',
-            depotCode:   '',
-            depotName:   '',
-            itemCode:    _claimGet(o, 'sku') || '',
-            skuCode:     _claimGet(o, 'sku') || '',
-            itemName:    _claimGet(o, 'skuName') || _claimGet(o, 'itemName') || '',
-            qty:         _claimGet(o, 'qty'),
-            price:       _claimGet(o, 'price'),
-            supply:      _claimGet(o, 'supply'),
+            vendorCode:  (orig && orig.vendorCode) || '',
+            vendorName:  (orig && orig.vendorName) || '',
+            depotCode:   (orig && orig.depotCode) || '',
+            depotName:   (orig && orig.depotName) || '',
+            itemCode:    code,
+            skuCode:     code,
+            itemName:    _claimGet(o, 'skuName') || _claimGet(o, 'itemName') || '',   // 품목명 우선
+            qty:         neg ? -qty : (isExchange ? 0 : qty),
+            price:       neg ? -Math.abs(price) : (isExchange ? 0 : price),
+            supply:      neg ? -Math.abs(supply) : (isExchange ? 0 : supply),
             ship:        0,
             shipFee:     0,
-            shipCost:    _claimGet(o, 'shipCost'),
-            cost:        _claimGet(o, 'cost'),
-            receiver:    String(o.to_name || o.receiver || ''),
+            shipCost:    isExchange ? 0 : shipCost,            // 구매자귀책 기준: 택배비용은 우리가 부담(양수 유지)
+            cost:        neg ? -Math.abs(cost) : (isExchange ? 0 : cost),
+            receiver:    rcv,
             address:     [o.to_state, o.to_city, o.to_addr1, o.to_addr2, o.addr1, o.addr2].filter(Boolean).join(' '),
-            profit:      null,
-            template:    'pa-claim',                          // 출처 구분용
+            profit:      neg ? -origMargin : 0,
+            template:    isExchange ? 'manual-exchange' : 'manual-return',
+            _isReturn:   true,
+            _claimKind:  isExchange ? 'exchange' : 'return',
+            _returnReason: 'buyer',
+            _returnFromDate: (orig && orig.date) || '',
+            _retKey:     retKey,                               // 반품 데이터 행과 연결 (삭제 동기화용)
             _fromPaClaim: true,
-            _claimType:   tag,                                // '반품' | '교환' | '클레임'
+            _claimType:   tag,
             savedAt:      stamp,
             _uploadedAt:  stamp,
           };
         });
-        const existing = _loadUploadData();
         existing.push(...uploadRows);
         _saveUploadData(existing);
         uploadAdded = uploadRows.length;
       } catch (e) {
         console.warn('[클레임 → 업로드 데이터] 저장 실패:', e);
       }
+      try { if (typeof syncLedgerFromUploadData === 'function') syncLedgerFromUploadData(); if (typeof renderUploadData === 'function') renderUploadData(); } catch (_) {}
 
       // 자동 재고 복원
       try {
