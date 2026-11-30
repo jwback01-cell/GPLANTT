@@ -2462,10 +2462,15 @@ async function _evFetchCsv(gid){
   for(const u of tries){
     try{
       const isApi = u.includes('/api/sheet');
-      const r = await _evFetchT(u, isApi ? 6000 : 7000);   // 각 시도 최대 6~7초
-      if(r.ok){ const t = await r.text(); if(t && t.includes('판매자관리코드')) { console.log('[ev-sheet] 로드 성공:', u.slice(0,50)); return t; } }
+      const r = await _evFetchT(u, isApi ? 15000 : 7000);   // 자체 프록시 최대 15초(구글 응답 3초 내외), 공개 프록시 7초
+      if(r.ok){
+        const t = await r.text();
+        if(t && t.includes('판매자관리코드')) { console.log('[ev-sheet] 로드 성공:', u.slice(0,50)); return t; }
+        // 자체 프록시가 정상 시트를 받았는데 판매자관리코드 열이 없는 탭이면 공개 프록시 재시도해도 같으므로 바로 중단(약 1분 지연 방지)
+        if(isApi && t && t.length > 1000) throw Object.assign(new Error('이 탭에는 판매자관리코드 열이 없음 (gid ' + gid + ')'), { _stop: true });
+      }
       else lastErr = 'HTTP ' + r.status;
-    }catch(e){ lastErr = String(e && e.message || e); }
+    }catch(e){ if(e && e._stop) throw e; lastErr = String(e && e.message || e); }
   }
   throw new Error('시트 데이터를 불러오지 못했습니다(CORS/프록시). ' + lastErr);
 }
@@ -2483,7 +2488,11 @@ async function _evLoadSheetData(force){
   // 최근(25초 내) 성공 로드가 있으면 강제여도 재조회 생략 — 연속 다운로드 속도 확보
   if(force && _evSheetMap && _evSheetLoadedAt && (Date.now() - _evSheetLoadedAt < 25000)) return;
   if(_evSheetLoading){
-    if(!force) return;
+    if(!force){
+      // 업로드 등에서 호출 시: 시트 데이터가 아직 없으면 진행 중인 로드가 끝날 때까지 대기(최대 90초)
+      if(!_evSheetMap){ for(let i=0;i<450 && _evSheetLoading && !_evSheetMap;i++){ await new Promise(r=>setTimeout(r,200)); } }
+      return;
+    }
     // 강제 새로고침: 진행 중이던 로드가 끝날 때까지 잠깐 대기(최대 4초) 후 재조회
     for(let i=0;i<20 && _evSheetLoading;i++){ await new Promise(r=>setTimeout(r,200)); }
     if(_evSheetMap && _evSheetLoadedAt && (Date.now() - _evSheetLoadedAt < 25000)) return;

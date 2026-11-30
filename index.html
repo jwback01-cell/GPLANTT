@@ -4469,6 +4469,7 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
               <button onclick="downloadExternalOrderSourceTemplate()" title="외부업체 발주서(받는분성명·송장번호 등 14열) 업로드용 빈 양식" class="px-3 py-2 rounded-full border border-brand-border bg-white text-xs text-brand-gray hover:bg-brand-bg">외부업체 원본 양식</button>
               <button onclick="clearExternalOrderUpload()" id="ext-upload-clear-btn" class="hidden px-4 py-2 rounded-full border border-brand-border bg-white text-xs font-bold text-brand-pink hover:bg-brand-bg">업로드 데이터 삭제</button>
               <button onclick="exportExternalOrderUpload()" id="ext-upload-export-btn" class="hidden px-4 py-2 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg">엑셀로 다시 내보내기</button>
+              <button onclick="exportExtUploadLotte()" id="ext-upload-lotte-btn" title="품목명에 '올바른'이 들어간 주문만 롯데택배 양식으로 다운로드" class="hidden px-4 py-2 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg">올바른 롯데택배 양식 다운로드</button>
             </div>
 
             <label id="ext-upload-dropzone" class="block border-2 border-dashed border-brand-border rounded-2xl p-6 text-center cursor-pointer hover:bg-brand-bg transition-colors"
@@ -19895,7 +19896,14 @@ function _renderExternalOrderUpload(payload) {
   const countEl = document.getElementById('ext-upload-count');
   const clearBtn = document.getElementById('ext-upload-clear-btn');
   const exportBtn = document.getElementById('ext-upload-export-btn');
+  const lotteBtn = document.getElementById('ext-upload-lotte-btn');
   if (!wrap || !tbody) return;
+  // '올바른' 품목이 있을 때만 롯데택배 양식 버튼 표시
+  if (lotteBtn) {
+    const n = _extLotteRows(payload).length;
+    lotteBtn.classList.toggle('hidden', n === 0);
+    lotteBtn.textContent = `올바른 롯데택배 양식 다운로드 (${n}건)`;
+  }
 
   if (!payload || !payload.rows || !payload.rows.length) {
     wrap.classList.add('hidden');
@@ -19907,10 +19915,34 @@ function _renderExternalOrderUpload(payload) {
   if (nameEl) nameEl.textContent = payload.fileName || '(이름 없음)';
   if (countEl) countEl.textContent = payload.rows.length;
 
-  tbody.innerHTML = payload.rows.map(r => `
+  // 송장이 없는 행은 사유(품절/단종 등)를 직접 입력할 수 있는 칸으로 표시 — 회신 엑셀의 송장번호 칸에 들어감
+  if (!document.getElementById('ext-note-options')) {
+    const dl = document.createElement('datalist');
+    dl.id = 'ext-note-options';
+    dl.innerHTML = _extNotePresets().map(v => `<option value="${v}"></option>`).join('');
+    document.body.appendChild(dl);
+  }
+  const _invoiceCell = (r, i) => {
+    if (r.invoice && String(r.invoice).trim()) {
+      const tip = r.invoiceFrom ? `매칭된 플토 주문: ${r.invoiceFrom}` : '';
+      return `<td class="p-3 text-xs font-semibold whitespace-nowrap">
+          <span title="${_escapeHtml(tip)}">${_escapeHtml(r.invoice)}</span>
+          <button type="button" onclick="_extClearRowInvoice(${i})" title="잘못 매칭된 송장 지우기"
+            class="ml-1 px-1.5 rounded text-brand-gray hover:text-brand-pink hover:bg-brand-bg">✕</button>
+        </td>`;
+    }
+    const note = r.note ? String(r.note) : '';
+    return `<td class="p-2 text-xs">
+        <input type="text" list="ext-note-options" value="${_escapeHtml(note)}" placeholder="사유 선택/입력"
+          onchange="_extSetRowNote(${i}, this.value)"
+          class="w-[110px] px-2 py-1 rounded-md border text-xs ${note ? 'border-brand-pink text-brand-pink font-bold bg-white' : 'border-brand-border text-brand-gray bg-brand-bg/40'}">
+      </td>`;
+  };
+
+  tbody.innerHTML = payload.rows.map((r, i) => `
     <tr class="border-b border-brand-border hover:bg-brand-bg/40">
       <td class="p-3 pl-4 text-xs">${_escapeHtml(r.receiver)}</td>
-      <td class="p-3 text-xs ${r.invoice ? 'font-semibold' : 'text-brand-gray'}">${_escapeHtml(r.invoice) || '-'}</td>
+      ${_invoiceCell(r, i)}
       <td class="p-3 text-xs">${_escapeHtml(r.phone)}</td>
       <td class="p-3 text-xs font-semibold">${_escapeHtml(r.company)}</td>
       <td class="p-3 text-xs">${_escapeHtml(r.phone2)}</td>
@@ -19935,6 +19967,32 @@ function _loadExternalOrderUpload() {
   try { return JSON.parse(localStorage.getItem(EXT_UPLOAD_KEY) || 'null'); } catch(_) { return null; }
 }
 
+// 송장 미매칭 행의 사유 (품절/단종 등) — 송장번호 대신 회신 엑셀에 들어감
+function _extNotePresets() { return ['품절', '단종', '재고부족', '출고지연', '주문취소']; }
+function _extRowInvoiceOrNote(r) {
+  const inv = r && r.invoice ? String(r.invoice).trim() : '';
+  return inv || (r && r.note ? String(r.note).trim() : '');
+}
+// 잘못 매칭된 송장 지우기 — 이후 '플토 송장 매칭'을 다시 눌러도 이 행은 자동으로 채우지 않음 (사유 직접 입력)
+function _extClearRowInvoice(idx) {
+  const payload = _loadExternalOrderUpload();
+  if (!payload || !Array.isArray(payload.rows) || !payload.rows[idx]) return;
+  const r = payload.rows[idx];
+  delete r.invoice;
+  delete r.invoiceFrom;
+  r.noAutoMatch = true;
+  try { localStorage.setItem(EXT_UPLOAD_KEY, JSON.stringify(payload)); } catch(_) {}
+  _renderExternalOrderUpload(payload);
+}
+function _extSetRowNote(idx, value) {
+  const payload = _loadExternalOrderUpload();
+  if (!payload || !Array.isArray(payload.rows) || !payload.rows[idx]) return;
+  const v = String(value || '').trim();
+  if (v) payload.rows[idx].note = v; else delete payload.rows[idx].note;
+  try { localStorage.setItem(EXT_UPLOAD_KEY, JSON.stringify(payload)); } catch(_) {}
+  _renderExternalOrderUpload(payload);
+}
+
 function clearExternalOrderUpload() {
   showAppConfirm(
     '외부업체 주문 데이터를 삭제할까요?',
@@ -19951,7 +20009,7 @@ function clearExternalOrderUpload() {
 function exportExternalOrderUpload() {
   const payload = _loadExternalOrderUpload();
   if (!payload || !payload.rows || !payload.rows.length) { showAppAlert('데이터 없음', '업로드된 데이터가 없습니다.', 'info'); return; }
-  const aoa = [EXT_UPLOAD_COLS, ...payload.rows.map(r => [r.receiver, r.invoice, r.phone, r.company, r.phone2, r.zip, r.address, r.qty, r.supply || 0, r.itemName, r.freight, r.payment, r.shipNo, r.msg])];
+  const aoa = [EXT_UPLOAD_COLS, ...payload.rows.map(r => [r.receiver, _extRowInvoiceOrNote(r), r.phone, r.company, r.phone2, r.zip, r.address, r.qty, r.supply || 0, r.itemName, r.freight, r.payment, r.shipNo, r.msg])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [{wch:10},{wch:14},{wch:16},{wch:18},{wch:18},{wch:10},{wch:40},{wch:6},{wch:10},{wch:40},{wch:12},{wch:10},{wch:12},{wch:16}];
   const wb = XLSX.utils.book_new();
@@ -19961,18 +20019,73 @@ function exportExternalOrderUpload() {
   XLSX.writeFile(wb, `외부업체_주문_${stamp}.xlsx`);
 }
 
+// ── '올바른' 품목 → 롯데택배 양식 (받는사람·전화번호1·전화번호2·주소·우편번호·박스수량·상품명·배송메세지) ──
+function _extLotteRows(payload) {
+  const rows = payload && Array.isArray(payload.rows) ? payload.rows : [];
+  return rows.filter(r => String(r.itemName || '').includes('올바른'));
+}
+function _extLotteAoa(rows) {
+  return [
+    ['받는사람', '전화번호1', '전화번호2', '주소', '우편번호', '박스수량', '상품명', '배송메세지'],
+    ...rows.map(r => {
+      const zip = String(r.zip || '').trim();
+      const qty = Number(r.qty) || 1;
+      let item = String(r.itemName || '').trim();
+      // 주문 수량은 상품명에 표기(박스수량은 1). 품목명에 [N개] 가 이미 있으면 그대로 사용
+      if (qty > 1 && !/\[\s*\d+\s*개\s*\]/.test(item)) item = `[${qty}개] ${item}`;
+      return [
+        r.receiver || '', r.phone || r.phone2 || '', r.phone2 || r.phone || '', r.address || '',
+        /^\d{1,4}$/.test(zip) ? zip.padStart(5, '0') : zip,   // 앞자리 0 보존
+        1, item, r.msg || '',
+      ];
+    }),
+  ];
+}
+async function exportExtUploadLotte() {
+  const rows = _extLotteRows(_loadExternalOrderUpload());
+  if (!rows.length) { showAppAlert('데이터 없음', "품목명에 '올바른'이 들어간 주문이 없습니다.", 'info'); return; }
+  let X;
+  try { X = await _loadXlsxStyled(); }
+  catch (e) { showAppAlert('라이브러리 로드 실패', '엑셀 라이브러리를 불러오지 못했습니다. 다시 시도해 주세요.', 'error'); return; }
+  const aoa = _extLotteAoa(rows);
+  const ws = X.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [8.71, 13.71, 14.71, 58.28, 8.71, 8.71, 34.71, 24.71].map(width => ({ width }));
+  ws['!rows'] = aoa.map((_, i) => ({ hpt: i === 0 ? 17 : 21 }));
+  const thin = { style: 'thin', color: { rgb: '000000' } };
+  const border = { top: thin, bottom: thin, left: thin, right: thin };
+  aoa.forEach((row, r) => row.forEach((_, c) => {
+    const cell = ws[X.utils.encode_cell({ r, c })];
+    if (!cell) return;
+    if (r > 0 && c !== 5) cell.z = '@';
+    cell.s = {
+      font: { name: '맑은 고딕', sz: r === 0 ? 11 : 10 },
+      alignment: { horizontal: r > 0 && c === 5 ? 'right' : 'left', vertical: 'center', wrapText: r > 0 && c === 6 },
+      border,
+      ...(r > 0 && c !== 5 ? { numFmt: '@' } : {}),
+    };
+  }));
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, 'Sheet1');
+  const d = new Date();
+  const stamp = String(d.getFullYear()).slice(-2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  X.writeFile(wb, `롯데택배양식-지플랜 ${stamp}.xlsx`);
+}
+
 // 송장 매칭 상태 표시 — 결과 영역 헤더에 "송장 N건 채워짐" 칩
 function _renderExtUploadInvoiceStatus(payload) {
   const el = document.getElementById('ext-upload-invoice-status');
   if (!el || !payload || !Array.isArray(payload.rows)) { if (el) el.innerHTML = ''; return; }
   const filled = payload.rows.filter(r => r.invoice && String(r.invoice).trim()).length;
+  const noted = payload.rows.filter(r => !(r.invoice && String(r.invoice).trim()) && r.note && String(r.note).trim()).length;
   const total = payload.rows.length;
-  if (filled === 0) {
+  const done = filled + noted;
+  const noteTxt = noted ? ` · 사유 ${noted}` : '';
+  if (done === 0) {
     el.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-bg text-brand-gray">송장 0/${total}</span>`;
-  } else if (filled === total) {
-    el.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-green-light text-brand-green">송장 ${filled}/${total} 채워짐 ✓</span>`;
+  } else if (done === total) {
+    el.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-green-light text-brand-green">송장 ${filled}${noteTxt} / ${total} 채워짐 ✓</span>`;
   } else {
-    el.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-orange-light text-brand-orange">송장 ${filled}/${total}</span>`;
+    el.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-orange-light text-brand-orange">송장 ${filled}${noteTxt} / ${total}</span>`;
   }
 }
 
@@ -20062,7 +20175,12 @@ async function applyPaInvoicesToExtUpload() {
     withInvoiceCount++;
     const name = _norm(_paPickField(o, NAME_KEYS));
     const phone = _norm(_paPickField(o, PHONE_KEYS));
-    if (name && phone) idxByNamePhone.set(name + '|' + phone, o);
+    // 같은 사람의 주문이 여러 건일 수 있으므로 모두 후보로 보관 (예전엔 덮어써서 가장 오래된 주문이 남는 버그)
+    if (name && phone) {
+      const k = name + '|' + phone;
+      if (!idxByNamePhone.has(k)) idxByNamePhone.set(k, []);
+      idxByNamePhone.get(k).push(o);
+    }
     if (name) {
       if (!idxByName.has(name)) idxByName.set(name, []);
       idxByName.get(name).push(o);
@@ -20072,24 +20190,77 @@ async function applyPaInvoicesToExtUpload() {
 
   const _pickInvoice = o => String(_paPickField(o, INVOICE_KEYS) || '').trim();
 
+  // 상품명 유사도 — 같은 사람이 여러 번 주문했을 때 이번 주문과 같은 상품의 송장을 고르기 위함
+  const ITEM_KEYS = ['shop_sale_name', 'prod_name', 'product_name', 'sale_name', 'shop_prod_name',
+    'goods_name', 'item_name', 'shop_opt_name', 'opt_name'];
+  const DATE_KEYS = ['wdate', 'ord_time', 'order_date', 'ord_date', 'pay_time'];
+  const _itemTokens = s => String(s || '')
+    .replace(/\[[^\]]*\]/g, ' ')              // [1개] 같은 수량 표기 제거
+    .replace(/[*()\[\]{}\/,·_\-+]/g, ' ')
+    .toLowerCase().split(/\s+/).filter(t => t.length >= 2);
+  const _itemScore = (rowItem, o) => {
+    const a = _itemTokens(rowItem);
+    if (!a.length) return 0;
+    const b = new Set(_itemTokens(ITEM_KEYS.map(k => o?.[k] || '').join(' ')));
+    return a.filter(t => b.has(t)).length / a.length;
+  };
+  const _orderTime = o => { const t = Date.parse(String(_paPickField(o, DATE_KEYS) || '').replace(' ', 'T')); return isNaN(t) ? 0 : t; };
+  // 후보 중 가장 알맞은 주문 선택: 상품명 유사도 높은 순 → 최근 주문 순
+  const _bestCandidate = (rowItem, list) => {
+    let best = null, bestScore = -1, bestTime = -1;
+    for (const o of list) {
+      const s = _itemScore(rowItem, o), t = _orderTime(o);
+      if (s > bestScore || (s === bestScore && t > bestTime)) { best = o; bestScore = s; bestTime = t; }
+    }
+    return { order: best, score: bestScore };
+  };
+
+  // 기준일 — 외부업체 주문 파일 날짜(파일명의 _YYMMDD) 또는 업로드 시각 중 이른 날짜.
+  //   외부업체 주문은 이 날짜 이후에 플토에 등록되므로, 그보다 3일 이상 오래된 플토 주문은 같은 사람의 "예전 주문"이라 제외.
+  let _baseTime = Date.parse(payload.savedAt || '') || Date.now();
+  const _fm = String(payload.fileName || '').match(/_(\d{2})(\d{2})(\d{2})(?:\D|$)/);
+  if (_fm) {
+    const ft = new Date(2000 + Number(_fm[1]), Number(_fm[2]) - 1, Number(_fm[3])).getTime();
+    if (!isNaN(ft) && ft < _baseTime) _baseTime = ft;
+  }
+  const _cutoff = _baseTime - 3 * 86400000;
+  const _hasItemText = o => ITEM_KEYS.some(k => o?.[k]);
+  // 후보 필터: 기준일보다 오래된 주문 제외 + 상품명이 전혀 다른 주문 제외
+  const _validCandidates = (rowItem, list) => (list || []).filter(o => {
+    const t = _orderTime(o);
+    if (t && t < _cutoff) return false;
+    if (_itemTokens(rowItem).length && _hasItemText(o) && _itemScore(rowItem, o) === 0) return false;
+    return true;
+  });
+  let skippedOld = 0;
+
   let newlyMatched = 0, alreadyHad = 0, noMatch = 0, matchedButNoInvoice = 0;
   const unmatchedSamples = [];  // 진단용 미매칭 샘플 (최대 3건)
   payload.rows.forEach(r => {
     if (r.invoice && String(r.invoice).trim()) { alreadyHad++; return; }
+    if (r.noAutoMatch) { noMatch++; return; }  // 사용자가 잘못된 매칭을 지운 행은 자동 매칭 제외
     const name = _norm(r.receiver);
     const phone = _norm(r.phone);
     let match = null;
-    if (name && phone) match = idxByNamePhone.get(name + '|' + phone);
+    const npRaw = (name && phone) ? idxByNamePhone.get(name + '|' + phone) : null;
+    const npList = _validCandidates(r.itemName, npRaw);
+    if (npRaw && npRaw.length && !npList.length) skippedOld++;
+    if (npList.length) {
+      match = npList.length === 1 ? npList[0] : _bestCandidate(r.itemName, npList).order;
+    }
     if (!match && name) {
-      const list = idxByName.get(name);
+      const list = _validCandidates(r.itemName, idxByName.get(name));
       if (list && list.length === 1) {
         match = list[0];  // 단일 후보 — 바로 매칭
       } else if (list && list.length > 1) {
-        // 동명이인 후보 다수 — 단, 후보들의 송장번호가 모두 같으면(합포장 등 동일 수령인) 안전하게 그 송장 사용
-        //   예) 노주선 2건이 같은 묶음번호로 합포장되어 같은 송장 → 이름만으로도 명확
+        // 동명이인 후보 다수 — 후보들의 송장번호가 모두 같으면(합포장 등 동일 수령인) 그 송장 사용
         const uniqInv = [...new Set(list.map(_pickInvoice).filter(Boolean))];
         if (uniqInv.length === 1) match = list[0];
-        // 송장이 서로 다르면 진짜 동명이인 위험 → 스킵(미매칭 유지)
+        else {
+          // 송장이 서로 다르면 상품명이 확실히 일치하는 후보가 있을 때만 매칭 (동명이인 위험)
+          const b = _bestCandidate(r.itemName, list);
+          if (b.score >= 0.6) match = b.order;
+        }
       }
     }
     if (!match) {
@@ -20102,6 +20273,8 @@ async function applyPaInvoicesToExtUpload() {
     const inv = _pickInvoice(match);
     if (!inv) { matchedButNoInvoice++; return; }
     r.invoice = inv;
+    // 어떤 플토 주문과 매칭됐는지 기록 — 송장번호에 마우스를 올리면 확인 가능
+    r.invoiceFrom = [_paPickField(match, DATE_KEYS), ITEM_KEYS.map(k => match?.[k]).find(Boolean)].filter(Boolean).join(' / ');
     newlyMatched++;
   });
 
@@ -20121,7 +20294,8 @@ async function applyPaInvoicesToExtUpload() {
   const tone = newlyMatched > 0 ? 'ok' : (noMatch === payload.rows.length - alreadyHad ? 'error' : 'warn');
   _msg(
     `✅ 송장 매칭 — 새로 채움 ${newlyMatched}건 / 기존 송장 ${alreadyHad}건 / ` +
-    `매칭은 됐지만 송장 미입력 ${matchedButNoInvoice}건 / 미매칭 ${noMatch}건 ` +
+    `매칭은 됐지만 송장 미입력 ${matchedButNoInvoice}건 / 미매칭 ${noMatch}건` +
+    (skippedOld ? ` (이 중 예전 주문·다른 상품만 있어 제외 ${skippedOld}건)` : '') + ' ' +
     `(PA 전체 ${allOrders.length}건 중 송장 있는 ${withInvoiceCount}건 기준)`,
     tone
   );
@@ -20134,7 +20308,7 @@ async function _buildExtUploadReplyExcelBase64(payload) {
   // 받은 양식과 동일한 컬럼 순서 (공급가 없음)
   const REPLY_COLS = ['받는분성명', '송장번호', '받는분연락처', '업체명(필수기입)', '받는분기타연락처', '우편번호', '받는분주소', '수량', '품목명', '운임TYPE', '지불조건', '출고번호', '배송메세지'];
   const aoa = [REPLY_COLS, ...payload.rows.map(r => [
-    r.receiver, r.invoice, r.phone, r.company, r.phone2, r.zip, r.address, r.qty,
+    r.receiver, _extRowInvoiceOrNote(r), r.phone, r.company, r.phone2, r.zip, r.address, r.qty,
     r.itemName, r.freight, r.payment, r.shipNo, r.msg
   ])];
 
@@ -20203,9 +20377,9 @@ async function sendExtUploadReplyEmail(testMode) {
     _msg('업로드된 외부업체 주문 데이터가 없습니다.', 'error');
     return;
   }
-  const filledCount = payload.rows.filter(r => r.invoice && String(r.invoice).trim()).length;
+  const filledCount = payload.rows.filter(r => _extRowInvoiceOrNote(r)).length;
   if (filledCount === 0) {
-    _msg('송장이 채워진 행이 없습니다. 먼저 "🚚 플토 송장 매칭" 버튼을 눌러주세요.', 'warn');
+    _msg('송장(또는 품절/단종 사유)이 채워진 행이 없습니다. 먼저 "🚚 플토 송장 매칭" 버튼을 누르거나 사유를 입력해주세요.', 'warn');
     return;
   }
 
