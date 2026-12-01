@@ -2887,7 +2887,9 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
       </div>
     </div>
     <!-- Footer -->
-    <div class="p-6 pt-4 border-t border-brand-border flex gap-3 shrink-0">
+    <div class="p-6 pt-4 border-t border-brand-border flex flex-wrap gap-3 shrink-0">
+      <button id="todo-modal-delete-series" onclick="deleteTodoFromModal(this, true)" class="hidden w-full py-2.5 rounded-full border border-brand-pink-light text-brand-pink font-semibold text-xs hover:bg-brand-pink-light/60 transition-colors">반복 일정 전체 삭제</button>
+      <button id="todo-modal-delete" onclick="deleteTodoFromModal(this, false)" class="hidden shrink-0 px-5 py-3.5 rounded-full border border-brand-pink-light text-brand-pink font-bold text-sm hover:bg-brand-pink-light/60 transition-colors">삭제</button>
       <button onclick="closeAddTodoModal()" class="flex-1 py-3.5 rounded-full border border-brand-border font-semibold text-sm hover:bg-brand-bg transition-colors">취소</button>
       <button id="todo-modal-complete" onclick="completeTodoFromModal()" class="hidden flex-1 py-3.5 rounded-full bg-brand-green text-white font-bold text-sm hover:opacity-90 transition-all shadow-md flex items-center justify-center gap-1.5">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
@@ -6407,6 +6409,10 @@ function _setModalMode(mode) {
   const h2  = document.querySelector('#todo-modal-backdrop h2');
   const sub = document.querySelector('#todo-modal-backdrop [onclick="submitTodoModal()"]');
   const completeBtn = document.getElementById('todo-modal-complete');
+  const delBtn = document.getElementById('todo-modal-delete');
+  const delSeriesBtn = document.getElementById('todo-modal-delete-series');
+  if (delBtn) delBtn.classList.toggle('hidden', mode !== 'edit');
+  if (delSeriesBtn) delSeriesBtn.classList.toggle('hidden', mode !== 'edit' || _todoSeriesOf(todos.find(t => t.id === _editingTodoId)).length < 2);
   if (mode === 'edit') {
     if (h2)  { h2.textContent = '업무 수정'; }
     if (sub) sub.textContent = '수정 완료';
@@ -6430,6 +6436,58 @@ function completeTodoFromModal() {
   closeAddTodoModal();
   // 약간의 지연 후 완료 처리 (모달 닫힘 애니메이션 후 confetti 표시)
   setTimeout(() => { todoComplete(id); }, 50);
+}
+
+// 같은 반복 시리즈(제목+반복+팀) 전체 — 반복이 아니면 자기 자신만
+function _todoSeriesOf(item) {
+  if (!item) return [];
+  if (!item.repeatLabel) return [item];
+  return todos.filter(t => t.repeatLabel === item.repeatLabel && t.title === item.title && t.team === item.team);
+}
+
+// 업무 수정 창의 '삭제' — wholeSeries=true 면 반복 일정 전체, 아니면 이 업무 1건만
+let _deletingTodo = false;
+async function deleteTodoFromModal(btn, wholeSeries) {
+  if (_deletingTodo) return;
+  const item = todos.find(t => t.id === _editingTodoId);
+  if (!item) return;
+  if (btn) btn.blur();   // 확인창에서 Enter 시 삭제 버튼이 다시 눌리지 않도록
+  _deletingTodo = true;
+  try {
+    const targets = wholeSeries ? _todoSeriesOf(item) : [item];
+    const ids = targets.map(t => t.id);
+    let msg = `'${item.title}' 업무를 삭제할까요?
+삭제하면 되돌릴 수 없습니다.`;
+    if (wholeSeries) {
+      msg = `'${item.title}' 반복 일정 ${ids.length}건을 모두 삭제할까요?
+지난 일정과 완료된 일정도 함께 삭제되며, 되돌릴 수 없습니다.`;
+    } else if (item.repeatLabel) {
+      msg = `'${item.title}' 반복 일정 중 이 날짜(${item.dateKey || '-'}) 1건만 삭제할까요?
+삭제하면 되돌릴 수 없습니다.`;
+    }
+    const ok = await gConfirm(msg, { title: '업무 삭제', okText: '삭제', danger: true });
+    if (!ok) { document.body.style.overflow = 'hidden'; return; }   // 수정 창은 그대로 유지
+
+    const { data, error } = await _supabase.from('todos').delete().in('id', ids).select('id');
+    const gone = new Set((data || []).map(r => r.id));
+    for (let i = todos.length - 1; i >= 0; i--) if (gone.has(todos[i].id)) todos.splice(i, 1);
+    if (error || gone.size < ids.length) {
+      console.error('todo delete error:', error, '삭제', gone.size, '/', ids.length);
+      showAppAlert('삭제 실패', gone.size ? `${ids.length}건 중 ${gone.size}건만 삭제되었습니다. 새로고침 후 다시 확인해 주세요.` : '업무를 삭제하지 못했습니다. 새로고침 후 다시 시도해 주세요.', 'error');
+    }
+    if (gone.size) {
+      closeAddTodoModal();
+      renderTodoList();
+      renderDashboardTodos();
+      try {
+        renderCalendar();
+        if (_calSelectedKey) renderCalDetail(_calSelectedKey);
+      } catch (_) {}
+    }
+  } catch (e) {
+    console.error('todo delete error:', e);
+    showAppAlert('삭제 실패', '업무를 삭제하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.', 'error');
+  } finally { _deletingTodo = false; }
 }
 
 function openAddTodoModal(prefillDate) {
@@ -6498,6 +6556,9 @@ function _todoModalEnterHandler(e) {
   // 모달이 열려있을 때만
   const bd = document.getElementById('todo-modal-backdrop');
   if (!bd || !bd.classList.contains('open')) return;
+  // 삭제 확인창이 떠 있으면 Enter 는 확인창용 — 수정 저장하지 않음
+  const cf = document.getElementById('g-confirm-backdrop');
+  if (cf && cf.classList.contains('open')) return;
   e.preventDefault();
   e.stopPropagation();   // input 의 keydown 이 document 까지 버블되어 두 번 호출되는 것 방지
   submitTodoModal();
