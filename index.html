@@ -32518,15 +32518,65 @@ function _deleteSelectedEcountPreview() {
   );
 }
 
+// 전송 기록은 판매(S|)·구매(P|) 따로 저장 — 예전엔 한 묶음이라 구매만 성공해도 판매까지 '전송됨'으로
+//   잡혀 판매가 누락되는 문제가 있었음(2026-12-09, 올바른/서울리빙 판매 누락). 접두사 없는 옛 기록은 양쪽 다 전송된 것으로 간주.
+function _ecSentHas(sent, type, r) {
+  const sig = _rowSignature(r);
+  return sent.has(type + '|' + sig) || sent.has(sig);
+}
+function _ecSentDelete(sent, r) {
+  const sig = _rowSignature(r);
+  sent.delete(sig); sent.delete('S|' + sig); sent.delete('P|' + sig);
+}
+function _ecPurchaseApplies(r) {
+  try { return !_isGplanPurchaseRow(r) && !_isExcludedFromEcountPurchase(r); } catch (_) { return false; }
+}
+function _ecSelectedTypes() {
+  return Array.from(document.querySelectorAll('.ecount-item:checked')).map(c => c.value);
+}
 function _splitDuplicates(rows) {
   const sent = _loadSentSignatures();
+  const items = _ecSelectedTypes();
+  const wantSale = items.indexOf('sale') !== -1;
+  const wantPur  = items.indexOf('purchase') !== -1;
   const fresh = [];
   const dup   = [];
   rows.forEach(r => {
-    if (sent.has(_rowSignature(r))) dup.push(r);
-    else fresh.push(r);
+    const needSale = wantSale && !_ecSentHas(sent, 'S', r);
+    const needPur  = wantPur && _ecPurchaseApplies(r) && !_ecSentHas(sent, 'P', r);
+    if (needSale || needPur || (!wantSale && !wantPur && !_ecSentHas(sent, 'S', r))) fresh.push(r);
+    else dup.push(r);
   });
   return { fresh, dup, sent };
+}
+// 청크 응답에서 성공한 원본 행 목록 — 실패 라인이 속한 전표(UPLOAD_SER_NO)는 제외
+function _ecItemOfLine(chunkList, ln) {
+  if (!Array.isArray(chunkList) || ln == null || ln === '-') return null;
+  return chunkList.find(x => x && String(x.Line) === String(ln)) || chunkList[Number(ln) - 1] || null;
+}
+function _ecOkRowsOfChunk(chunkList, res) {
+  const okRows = new Set(), badRows = new Set();
+  const failedSer = new Set();
+  let unknownFail = false;
+  if (res && res.fail > 0) {
+    (res.errors || []).forEach(e => {
+      const it = _ecItemOfLine(chunkList, e.line);
+      if (it && it.BulkDatas) failedSer.add(String(it.BulkDatas.UPLOAD_SER_NO));
+    });
+    if (!failedSer.size) unknownFail = true;
+  }
+  chunkList.forEach(it => {
+    const src = it && it._src;
+    if (!src) return;
+    const bad = unknownFail || failedSer.has(String(it.BulkDatas && it.BulkDatas.UPLOAD_SER_NO));
+    (bad ? badRows : okRows).add(src);
+  });
+  return [...okRows].filter(r => !badRows.has(r));
+}
+function _ecTagSrc(list, from, r) {
+  for (let i = from; i < list.length; i++) {
+    try { Object.defineProperty(list[i], '_src', { value: r, enumerable: false, configurable: true }); } catch (_) {}
+  }
 }
 
 // 중복 전송 안내 모달 — 네이티브 alert 대체
@@ -32547,7 +32597,7 @@ async function forceResendEcountDuplicates() {
   if (!_pendingDupRows.length) { closeEcountDupModal(); return; }
   // 보관된 시그니처에서 해당 행들을 제거 → 다음 전송 때 "신규"로 처리됨
   const sent = _loadSentSignatures();
-  _pendingDupRows.forEach(r => sent.delete(_rowSignature(r)));
+  _pendingDupRows.forEach(r => _ecSentDelete(sent, r));
   _saveSentSignatures(sent);
   closeEcountDupModal();
   // 재전송 호출
@@ -32762,7 +32812,7 @@ function _buildSalePayload(rows) {
   //   전송용으로만 여기서 siteCode/vendorCode 를 바꿔치기한다(그룹핑/전표 묶음에도 일관 반영).
   rows = rows.map(r => {
     if (String(r.vendor || '').trim() === '올바른' && String(r.site || '').trim() === '서울리빙(수동)') {
-      return { ...r, siteCode: '447-64-00180', vendorCode: '447-64-00180' };
+      return { ...r, siteCode: '447-64-00180', vendorCode: '447-64-00180', _orig: r };
     }
     return r;
   });
@@ -32812,6 +32862,7 @@ function _buildSalePayload(rows) {
   });
   const shipAddedByGroup = new Set();
   rows.forEach(r => {
+    const _n0 = list.length;
     const serNo = serOf(r);
     const ecountGk = _groupKeyOfSale(r);
     const gk = _shipBundleKey(r);  // 택배비 dedup 용 (이카운트 전표 그룹과 별개)
@@ -32881,6 +32932,7 @@ function _buildSalePayload(rows) {
       });
       shipAddedByGroup.add(gk);
     }
+    _ecTagSrc(list, _n0, r._orig || r);
   });
   // 진단: UPLOAD_SER_NO별 라인 수 집계 (이카운트가 실제로 묶어주는지 확인용)
   const bySer = {};
@@ -32948,6 +33000,7 @@ function _buildPurchasePayload(rows) {
     return v === '올바른' || d === '올바른';
   };
   rows.forEach(r => {
+    const _n0 = list.length;
     const serNo = serOf(r);
     // 구매입력 거래처는 배송처(depot) 기준 — 사용자 지정 배송처→이카운트 매핑이 있으면 우선 적용
     const mappedDepot = _resolveDepotCode(r.depotCode, r.depotName);
@@ -33044,6 +33097,7 @@ function _buildPurchasePayload(rows) {
         }
       });
     }
+    _ecTagSrc(list, _n0, r);
   });
   // 진단: UPLOAD_SER_NO별 라인 수 (구매)
   const bySer = {};
@@ -33070,7 +33124,7 @@ function _countResult(resp, chunkList) {
   const _lineInfo = (ln) => {
     try {
       if (!Array.isArray(chunkList) || ln == null || ln === '-') return '';
-      const it = chunkList.find(x => x && String(x.Line) === String(ln));
+      const it = _ecItemOfLine(chunkList, ln);
       const b = it && it.BulkDatas;
       if (!b) return '';
       return ` ⟶ ${b.PROD_CD || '(코드없음)'} ${b.PROD_DES || ''}${b.REMARKS ? ' / ' + b.REMARKS : ''}`;
@@ -33234,7 +33288,7 @@ async function _sendToEcountImpl() {
     );
     rows = all.filter(r => checkedIdx.has(r._origIdx));
     // 체크된 행 중에 시그니처가 이미 보낸 적 있는 것은 강제 재전송 처리
-    rows.forEach(r => { try { sent.delete(_rowSignature(r)); } catch(_) {} });
+    rows.forEach(r => { try { _ecSentDelete(sent, r); } catch(_) {} });
     _saveSentSignatures(sent);
     dup = []; // 체크 기반 전송에서는 dup 안내 모달 띄우지 않음
   } else {
@@ -33332,9 +33386,11 @@ async function _sendToEcountImpl() {
 
   let saleOk = 0, saleFail = 0, purOk = 0, purFail = 0;
   const logs = [];
+  const _saleOkRows = [], _purOkRows = [];
+  const _sentNow = _loadSentSignatures();
   try {
     if (items.indexOf('sale') !== -1) {
-      const payload = _buildSalePayload(rows);
+      const payload = _buildSalePayload(rows.filter(r => !_ecSentHas(_sentNow, 'S', r)));
       const fullList = payload.SaleList || [];
       const chunks = _chunkByUploadSerNo(fullList);
       console.log(`[이카운트→판매] 총 ${fullList.length}건을 ${chunks.length}개 청크(최대 ${ECOUNT_CHUNK_LIMIT}건)로 분할 전송`);
@@ -33351,6 +33407,7 @@ async function _sendToEcountImpl() {
           break; // 네트워크 오류면 중단
         }
         const r = _countResult(resp, chunkList);
+        try { _saleOkRows.push(..._ecOkRowsOfChunk(chunkList, r)); } catch (_) {}
         logs.push({ type:`판매입력 (청크 ${ci+1}/${chunks.length})`, resp, errors: r.errors });
         saleOk += r.ok;
         const chunkFail = (typeof r.fail === 'number' && r.fail > 0) ? r.fail : Math.max(0, chunkList.length - r.ok);
@@ -33366,7 +33423,7 @@ async function _sendToEcountImpl() {
     }
     if (items.indexOf('purchase') !== -1) {
       // 1차 필터: 지플랜 + 미등록 거래처(머레이/셀파이/베이식스) 제외
-      const allCandidates = rows.filter(r => !_isGplanPurchaseRow(r));
+      const allCandidates = rows.filter(r => !_isGplanPurchaseRow(r) && !_ecSentHas(_sentNow, 'P', r));
       const excludedByVendor = allCandidates.filter(r => _isExcludedFromEcountPurchase(r));
       let purchaseRows = allCandidates.filter(r => !_isExcludedFromEcountPurchase(r));
       if (excludedByVendor.length) {
@@ -33420,6 +33477,7 @@ async function _sendToEcountImpl() {
             break;
           }
           const r = _countResult(resp, chunkList);
+          try { _purOkRows.push(..._ecOkRowsOfChunk(chunkList, r)); } catch (_) {}
           logs.push({ type:`구매입력 (청크 ${ci+1}/${chunks.length})`, resp, errors: r.errors });
           purOk += r.ok;
           const chunkFail = (typeof r.fail === 'number' && r.fail > 0) ? r.fail : Math.max(0, chunkList.length - r.ok);
@@ -33464,12 +33522,11 @@ async function _sendToEcountImpl() {
 
   // 성공 시 전송된 행의 시그니처를 저장하여 다음 전송부터 중복 제외
   try {
-    const saleSuccess     = saleOk > 0;
-    const purchaseSuccess = purOk  > 0;
-    const purchaseRows    = rows.filter(r => !_isGplanPurchaseRow(r));
-    if (saleSuccess) rows.forEach(r => sent.add(_rowSignature(r)));
-    if (purchaseSuccess) purchaseRows.forEach(r => sent.add(_rowSignature(r)));
-    _saveSentSignatures(sent);
+    // 실제로 성공한 전표의 행만 유형별로 기록 (실패/미전송 행은 다음에 다시 전송 대상)
+    const sentSave = _loadSentSignatures();
+    _saleOkRows.forEach(r => sentSave.add('S|' + _rowSignature(r)));
+    _purOkRows.forEach(r => sentSave.add('P|' + _rowSignature(r)));
+    _saveSentSignatures(sentSave);
   } catch (_) {}
 
   const dupNote = dup.length > 0 ? '\n(중복 ' + dup.length + '건은 전송에서 제외되었습니다.)' : '';
