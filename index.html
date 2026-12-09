@@ -4951,6 +4951,13 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
                 </button>
                 <div id="upload-data-vendor-menu" class="hidden absolute z-50 mt-1 left-0 bg-white border border-brand-border rounded-2xl shadow-xl p-2 w-56 max-h-72 overflow-y-auto"></div>
               </div>
+              <div class="relative">
+                <button type="button" id="upload-data-site-btn" onclick="toggleUploadDataSiteMenu()" class="px-3 py-1.5 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg flex items-center gap-1.5" title="사이트를 선택해 해당 사이트만 보기 (복수 선택 가능)">
+                  <span id="upload-data-site-label">사이트 전체</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div id="upload-data-site-menu" class="hidden absolute z-50 mt-1 left-0 bg-white border border-brand-border rounded-2xl shadow-xl p-2 w-56 max-h-72 overflow-y-auto"></div>
+              </div>
               <button id="upload-data-rematch-btn" onclick="rematchUploadDataShipCosts()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold text-brand-blue hover:bg-brand-bg flex items-center gap-1.5" title="미매칭된 행을 현재 상품관리/세트상품으로 다시 매칭합니다">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                 SKU 매칭
@@ -26562,6 +26569,78 @@ document.addEventListener('mousedown', (e) => {
   menu.classList.add('hidden');
 });
 
+// ── 사이트(site) 다중선택 필터 ──────────────────────────
+// null = 필터 없음(전체). Set = 표시할 사이트들. 빈 Set = 아무것도 안 보임.
+let _uploadDataSiteFilter = null;
+function _uploadDataSiteList() {
+  const data = (typeof _loadUploadData === 'function') ? _loadUploadData() : [];
+  const set = new Set();
+  data.forEach(r => set.add(String(r.site || '').trim()));
+  return [...set].sort((a, b) => a.localeCompare(b, 'ko'));
+}
+function toggleUploadDataSiteMenu() {
+  const menu = document.getElementById('upload-data-site-menu');
+  if (!menu) return;
+  if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
+  _renderUploadDataSiteMenu();
+  menu.classList.remove('hidden');
+}
+function _renderUploadDataSiteMenu() {
+  const menu = document.getElementById('upload-data-site-menu');
+  if (!menu) return;
+  const sites = _uploadDataSiteList();
+  const f = _uploadDataSiteFilter;
+  const rows = sites.map(v => {
+    const label = v === '' ? '(사이트 없음)' : v;
+    const checked = (f === null) || f.has(v);
+    const safe = v.replace(/"/g, '&quot;');
+    return `<label class="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-brand-bg cursor-pointer text-xs font-semibold">
+      <input type="checkbox" class="upload-data-site-cb" data-site="${safe}" ${checked ? 'checked' : ''} onchange="onUploadDataSiteToggle()">
+      <span>${_escapeHtml(label)}</span>
+    </label>`;
+  }).join('');
+  menu.innerHTML = `
+    <div class="flex items-center justify-between px-2 py-1 mb-1 border-b border-brand-border sticky top-0 bg-white">
+      <button type="button" onclick="setUploadDataSiteAll(true)" class="text-[11px] font-bold text-brand-blue hover:underline">전체 선택</button>
+      <button type="button" onclick="setUploadDataSiteAll(false)" class="text-[11px] font-bold text-brand-gray hover:underline">선택 해제</button>
+    </div>
+    ${rows || '<div class="px-2 py-3 text-xs text-brand-gray text-center">사이트 없음</div>'}`;
+}
+function onUploadDataSiteToggle() {
+  const menu = document.getElementById('upload-data-site-menu');
+  if (!menu) return;
+  const cbs = [...menu.querySelectorAll('.upload-data-site-cb')];
+  const checked = cbs.filter(cb => cb.checked).map(cb => cb.getAttribute('data-site') || '');
+  _uploadDataSiteFilter = (checked.length === cbs.length) ? null : new Set(checked);
+  _uploadDataPage = 1;
+  updateUploadDataSiteLabel();
+  renderUploadData();
+}
+function setUploadDataSiteAll(select) {
+  _uploadDataSiteFilter = select ? null : new Set();
+  _uploadDataPage = 1;
+  _renderUploadDataSiteMenu();
+  updateUploadDataSiteLabel();
+  renderUploadData();
+}
+function updateUploadDataSiteLabel() {
+  const el = document.getElementById('upload-data-site-label');
+  if (!el) return;
+  const f = _uploadDataSiteFilter;
+  if (f === null) { el.textContent = '사이트 전체'; return; }
+  if (f.size === 0) { el.textContent = '사이트 없음'; return; }
+  if (f.size === 1) { const v = [...f][0]; el.textContent = v === '' ? '(사이트 없음)' : v; return; }
+  el.textContent = `사이트 ${f.size}곳`;
+}
+// 메뉴 바깥 클릭 시 닫기 (한 번만 등록)
+document.addEventListener('mousedown', (e) => {
+  const menu = document.getElementById('upload-data-site-menu');
+  const btn = document.getElementById('upload-data-site-btn');
+  if (!menu || menu.classList.contains('hidden')) return;
+  if (menu.contains(e.target) || (btn && btn.contains(e.target))) return;
+  menu.classList.add('hidden');
+});
+
 // 업로드 데이터 정렬 상태
 let _uploadDataSort = { col: null, dir: 'asc' };
 const _UPLOAD_DATA_NUM_COLS = new Set(['qty','price','ship','shipCost','cost','profit']);
@@ -26850,6 +26929,9 @@ function renderUploadData() {
   let all = data.filter(r => {
     if (_uploadDataVendorFilter !== null) {
       if (!_uploadDataVendorFilter.has(String(r.vendor || '').trim())) return false;
+    }
+    if (_uploadDataSiteFilter !== null) {
+      if (!_uploadDataSiteFilter.has(String(r.site || '').trim())) return false;
     }
     if (search) {
       const hit = (r.vendor||'').toLowerCase().includes(search)
@@ -27454,6 +27536,9 @@ function _getVisibleUploadData() {
   let all = data.filter(r => {
     if (_uploadDataVendorFilter !== null) {
       if (!_uploadDataVendorFilter.has(String(r.vendor || '').trim())) return false;
+    }
+    if (_uploadDataSiteFilter !== null) {
+      if (!_uploadDataSiteFilter.has(String(r.site || '').trim())) return false;
     }
     if (search) {
       const hit = (r.vendor||'').toLowerCase().includes(search)
