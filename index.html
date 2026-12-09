@@ -32876,7 +32876,8 @@ function _buildSalePayload(rows) {
     //   이미 합계(price ≥ 공급가×수량)로 저장된 행은 그대로 둔다.
     try {
       const _sp = Number(r.supply) || 0;
-      if (_q > 1 && _sp > 0 && _isPurchaseSite(r.site) && Math.abs(_priceTotalInc - _sp) < 1) {
+      //   공급가가 이미 합계(=판매가×수량)로 저장된 경우(예: 올바른 판매 30 ×2 = 단가 8,400 / 공급가 16,800)도 개당 금액으로 보고 환산
+      if (_q > 1 && _sp > 0 && _isPurchaseSite(r.site) && (Math.abs(_priceTotalInc - _sp) < 1 || Math.abs(_priceTotalInc * _q - _sp) < 1)) {
         _priceTotalInc = _priceTotalInc * _q;
       }
     } catch (_) {}
