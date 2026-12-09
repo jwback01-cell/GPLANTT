@@ -30533,7 +30533,7 @@ async function _proceedUploadReturnsToEcountAPI(target, s) {
           CUST:         custCode,
           CUST_DES:     vendor,
           EMP_CD:       'API',
-          WH_CD:        '',
+          WH_CD:        ECOUNT_WH_CD,
           IO_TYPE:      '',
           PROD_CD:      sku,
           PROD_DES:     name,
@@ -30567,7 +30567,7 @@ async function _proceedUploadReturnsToEcountAPI(target, s) {
           CUST:         firstCustCode,
           CUST_DES:     firstVendor,
           EMP_CD:       'API',
-          WH_CD:        '',
+          WH_CD:        ECOUNT_WH_CD,
           IO_TYPE:      '',
           PROD_CD:      'SK0001',
           PROD_DES:     '택배비',
@@ -32840,7 +32840,7 @@ function _buildSalePayload(rows) {
         CUST:       r.siteCode || '',
         CUST_DES:   custDes,
         EMP_CD:     emp,
-        WH_CD:      '',
+        WH_CD:      ECOUNT_WH_CD,
         IO_TYPE:    '',
         EXCHANGE_TYPE: '',
         EXCHANGE_RATE: '',
@@ -32866,7 +32866,7 @@ function _buildSalePayload(rows) {
           CUST:       sg.siteCode || r.siteCode || '',
           CUST_DES:   custDes,
           EMP_CD:     emp,
-          WH_CD:      '',
+          WH_CD:      ECOUNT_WH_CD,
           IO_TYPE:    '',
           EXCHANGE_TYPE: '',
           EXCHANGE_RATE: '',
@@ -32976,7 +32976,7 @@ function _buildPurchasePayload(rows) {
         CUST:       purCust,
         CUST_DES:   purCustDes,
         EMP_CD:     emp,
-        WH_CD:      '',
+        WH_CD:      ECOUNT_WH_CD,
         IO_TYPE:    '',
         EXCHANGE_TYPE: '',
         EXCHANGE_RATE: '',
@@ -33003,7 +33003,7 @@ function _buildPurchasePayload(rows) {
           CUST:       purCust,
           CUST_DES:   purCustDes,
           EMP_CD:     emp,
-          WH_CD:      '',
+          WH_CD:      ECOUNT_WH_CD,
           IO_TYPE:    '',
           EXCHANGE_TYPE: '',
           EXCHANGE_RATE: '',
@@ -33030,7 +33030,7 @@ function _buildPurchasePayload(rows) {
           CUST:       purCust,
           CUST_DES:   purCustDes,
           EMP_CD:     emp,
-          WH_CD:      '',
+          WH_CD:      ECOUNT_WH_CD,
           IO_TYPE:    '',
           EXCHANGE_TYPE: '',
           EXCHANGE_RATE: '',
@@ -33063,6 +33063,8 @@ async function _ecountPost(zone, path, sessionId, body) {
   });
   return res.json();
 }
+// 이카운트 창고코드 — 빈칸이면 품목 기본창고를 쓰는데 미지정 품목이 '창고코드(필수)' 오류 → 100 고정
+const ECOUNT_WH_CD = '100';
 function _countResult(resp, chunkList) {
   // 실패 라인 → 품목코드/품목명/수령인 표시용
   const _lineInfo = (ln) => {
