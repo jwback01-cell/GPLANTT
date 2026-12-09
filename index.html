@@ -33063,7 +33063,17 @@ async function _ecountPost(zone, path, sessionId, body) {
   });
   return res.json();
 }
-function _countResult(resp) {
+function _countResult(resp, chunkList) {
+  // 실패 라인 → 품목코드/품목명/수령인 표시용
+  const _lineInfo = (ln) => {
+    try {
+      if (!Array.isArray(chunkList) || ln == null || ln === '-') return '';
+      const it = chunkList.find(x => x && String(x.Line) === String(ln));
+      const b = it && it.BulkDatas;
+      if (!b) return '';
+      return ` ⟶ ${b.PROD_CD || '(코드없음)'} ${b.PROD_DES || ''}${b.REMARKS ? ' / ' + b.REMARKS : ''}`;
+    } catch (_) { return ''; }
+  };
   let ok = 0, fail = 0, errors = [];
   const D = resp && resp.Data;
   if (!D) {
@@ -33114,7 +33124,7 @@ function _countResult(resp) {
       if (typeof D.SuccessCnt !== 'number') { success ? ok++ : fail++; }
       if (!success) {
         const msgs = extractErrors(d);
-        errors.push({ line: d.Line || '-', msg: msgs.length ? msgs.join(' / ') : '상세 사유 없음' });
+        errors.push({ line: d.Line || '-', msg: (msgs.length ? msgs.join(' / ') : '상세 사유 없음') + _lineInfo(d.Line) });
       }
     });
   }
@@ -33338,7 +33348,7 @@ async function _sendToEcountImpl() {
           saleFail += chunkList.length;
           break; // 네트워크 오류면 중단
         }
-        const r = _countResult(resp);
+        const r = _countResult(resp, chunkList);
         logs.push({ type:`판매입력 (청크 ${ci+1}/${chunks.length})`, resp, errors: r.errors });
         saleOk += r.ok;
         const chunkFail = (typeof r.fail === 'number' && r.fail > 0) ? r.fail : Math.max(0, chunkList.length - r.ok);
@@ -33407,7 +33417,7 @@ async function _sendToEcountImpl() {
             purFail += chunkList.length;
             break;
           }
-          const r = _countResult(resp);
+          const r = _countResult(resp, chunkList);
           logs.push({ type:`구매입력 (청크 ${ci+1}/${chunks.length})`, resp, errors: r.errors });
           purOk += r.ok;
           const chunkFail = (typeof r.fail === 'number' && r.fail > 0) ? r.fail : Math.max(0, chunkList.length - r.ok);
