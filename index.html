@@ -28602,7 +28602,7 @@ function openManualUploadModal() {
   const m = document.createElement('div');
   m.id = 'manual-upload-modal';
   m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;';
-  m.onclick = (e) => { if (e.target === m) m.remove(); };
+  // 바깥(배경) 클릭으로는 닫지 않음 — 입력 중 실수로 닫혀 내용이 사라지는 것 방지. 닫기는 × / 취소 버튼으로만
 
   // 사이트 옵션 — _adSitesRaw 또는 기본 목록
   const siteOptions = ['스마트스토어','스마트스토어-A','스마트스토어-B','스마트스토어-C','쿠팡','쿠팡(제트배송)','11번가','롯데온','네이버','옥션','지마켓','SSG','오늘의집','알리','이베이','텐바이텐','토스 쇼핑','에이블리','지마켓(동합)','SSG(동합)','직접입력']
