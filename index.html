@@ -27932,7 +27932,9 @@ async function _reconcileExportExcelFromResult(resultObj, srcFile, mode = 'sale'
   const { matched, matchedSame, onlyLedger, onlyGplan, ledgerCount, gplanCount, minDate, maxDate, gplanShipByDate, gplanByDateRecv } = resultObj;
   const _shipByDate = gplanShipByDate || {};
   const _gByGroup = gplanByDateRecv || {};
-  const _isTaekbae = (L) => /택배/.test(String(L.name || '').trim());
+  // 택배비 행 = 품명이 '택배'로 시작 (택배 / 택배-변심반품 / 택배-변심교환 …).
+  //   '…직접발송(택배비 미청구)' 처럼 상품명 안에 '택배'가 들어간 상품 행은 일반 상품으로 비교
+  const _isTaekbae = (L) => /^택배/.test(String(L.name || '').trim());
   const rangeLabel = (minDate && maxDate)
     ? (minDate === maxDate ? minDate : `${minDate} ~ ${maxDate}`)
     : '';
