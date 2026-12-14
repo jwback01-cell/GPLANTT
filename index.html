@@ -24125,6 +24125,7 @@ function _findUploadMatchForClaim(o) {
   if (o._uploadMatch !== undefined) return o._uploadMatch;
   let upload = [];
   try { upload = (typeof _loadUploadData === 'function') ? _loadUploadData() : []; } catch (_) { upload = []; }
+  upload = upload.filter(r => r && !r._isReturn);   // 반품/교환으로 만들어진 행이 아니라 원래 판매 행과 매칭
   if (!upload.length) { o._uploadMatch = null; return null; }
   const recv = String(o.to_name || o.receiver || '').trim();
   const date = String(o.wdate || o.order_date || '').slice(0, 10);
@@ -24583,7 +24584,9 @@ async function enrichPaClaimsWithDetail() {
         'shop_ord_no','wdate','to_name','to_htel','to_addr1','to_addr2','to_zipcd',
         'shop_supply_price','cost_price','sale_price','ship_cost',
         'claim_reason','cancel_reason','return_reason','exchange_reason','memo','claim_msg',
-        'ord_status','order_status','claim_status','claim_time'
+        'ord_status','order_status','claim_status','claim_time',
+        // 송장번호/출고일/배송메세지 — 반품 데이터 저장·엑셀용
+        'invoice_no','invoice_time','ship_msg'
       ];
       // 숫자 필드는 0 이어도 "값 없음" 으로 보고 d[k] 가 양수면 덮어씀
       // (PA /orders 응답에 sale_price/cost_price 가 0 으로 와있는 경우 detail 값으로 보충)
@@ -24611,7 +24614,9 @@ async function enrichPaClaimsWithDetail() {
     }
   }
   _renderPaClaims();
-  _msg(`상세 보충 완료 — 성공 ${updated}건${failed ? ` / 실패 ${failed}건` : ''}`, failed ? 'warn' : 'ok');
+  let backfilled = 0;
+  try { backfilled = _backfillReturnsFromClaims(); } catch (e) { console.warn('[반품 데이터 보정]', e); }
+  _msg(`상세 보충 완료 — 성공 ${updated}건${failed ? ` / 실패 ${failed}건` : ''}${backfilled ? ` · 기존 반품 데이터 ${backfilled}건 송장번호/배송메세지 보정` : ''}`, failed ? 'warn' : 'ok');
   // SKU 추출 진단 — 각 클레임에 어떤 SKU 가 잡혔는지
   if (typeof console !== 'undefined') {
     const skuReport = _paClaims.map(o => ({
@@ -24638,6 +24643,52 @@ function _ensureXlsxStyle() {
   return _xlsxStyleLoading;
 }
 
+// 클레임 주문의 쇼핑몰 주문번호 / 송장번호(출고번호) / 배송메세지 — 엑셀 내보내기와 반품 데이터 저장이 같은 값을 쓰도록 공용화
+function _claimOrderNo(o) {
+  return String(o.shop_ord_no || o.bundle_no || o.ord_no || '').trim();
+}
+function _claimInvoiceNo(o) {
+  const direct = String(
+    o.inv_no || o.invoice_no || o.invoice || o.tracking_no || o.tracking_num ||
+    o.delivery_no || o.send_no || o.send_invoice || ''
+  ).trim();
+  if (direct) return direct;
+  // 플레이오토 응답에 없으면 장부 업로드 때 저장해 둔 송장번호 사용 (주문번호로는 대체하지 않음)
+  const m = _findUploadMatchForClaim(o);
+  return String((m && m.invoiceNo) || '').trim();
+}
+function _claimShipMsg(o) {
+  const direct = String(
+    o.ship_msg || o.delv_msg || o.delivery_msg || o.delivery_memo || o.deli_memo || o.req_msg || o.order_memo || ''
+  ).trim();
+  if (direct) return direct;
+  const m = _findUploadMatchForClaim(o);
+  return String((m && m.msg) || '').trim();
+}
+// 예전에 주문번호로 저장된 반품 데이터 보정 — 클레임을 다시 수집하면 송장번호/배송메세지를 채운다.
+//   사용자가 직접 고친 값은 건드리지 않음(출고번호는 주문번호와 똑같을 때만, 배송메세지는 비어 있을 때만).
+function _backfillReturnsFromClaims() {
+  const rows = _loadReturns();
+  let changed = 0;
+  rows.forEach(r => {
+    if (!r || !r._fromPaClaim) return;
+    const key = String(r.shopOrdNo || r.orderNo || '').trim();
+    if (!key) return;
+    const same = _paClaims.filter(o => _claimOrderNo(o) === key);
+    const o = same.find(x => r.sku && String(_claimGet(x, 'sku')) === String(r.sku)) || (same.length === 1 ? same[0] : null);
+    if (!o) return;
+    const inv = _claimInvoiceNo(o), msg = _claimShipMsg(o);
+    let hit = false;
+    if (inv && inv !== r.orderNo && (!r.orderNo || String(r.orderNo).trim() === key)) { r.shopOrdNo = key; r.orderNo = inv; hit = true; }
+    if (msg && !r.shipMemo) { r.shipMemo = msg; hit = true; }
+    if (hit) changed++;
+  });
+  if (changed) {
+    _saveReturns(rows);
+    if (typeof renderReturnData === 'function') renderReturnData();
+  }
+  return changed;
+}
 async function exportPaClaims() {
   if (!_paClaims.length) { showAppAlert('데이터 없음', '먼저 클레임 주문을 수집해 주세요.', 'warn'); return; }
   const { rows: targetRows, selectedOnly } = _getPaClaimTargets();
@@ -24686,20 +24737,14 @@ async function exportPaClaims() {
     return reason || status;
   };
   // 출고번호(송장번호) 후보 — PA 응답에 따라 다양한 필드명 시도
-  const invoiceOf = o => String(
-    o.inv_no || o.invoice_no || o.invoice || o.tracking_no || o.tracking_num ||
-    o.delivery_no || o.send_no || o.send_invoice || ''
-  );
+  const invoiceOf = o => _claimInvoiceNo(o);
   // 택배사 후보
   const deliveryOf = o => String(
     o.inv_company || o.invoice_company || o.delivery_corp || o.delivery_company ||
     o.parcel_corp || o.parcel_company || o.send_company || ''
   );
   // 배송메모 후보
-  const shipMemoOf = o => String(
-    o.ship_msg || o.delivery_msg || o.delivery_memo || o.deli_memo ||
-    o.req_msg || o.order_memo || o.memo || ''
-  );
+  const shipMemoOf = o => _claimShipMsg(o) || String(o.memo || '');
   // 출고완료일 — PA Open API 기준 'invoice_time' 이 송장 등록 시각 = 화면의 출고완료일
   // (사용자 PA 주문상세 캡쳐로 확인됨: invoice_time = 2026-05-04 00:10:20)
   const sendDateOf = o => {
@@ -24856,8 +24901,9 @@ function convertPaClaimsToReturns() {
         skuName:  _claimGet(o, 'skuName'),
         shipType: '',
         payType:  '',
-        orderNo:  String(o.shop_ord_no || o.bundle_no || o.ord_no || ''),
-        shipMemo: '',
+        orderNo:  _claimInvoiceNo(o),                   // 출고번호 = 송장번호 (주문번호 아님)
+        shopOrdNo: _claimOrderNo(o),                    // 쇼핑몰 주문번호는 별도 보관
+        shipMemo: _claimShipMsg(o),                     // 배송메세지
         outDate:  String(o.wdate || o.order_date || '').slice(0, 10),
         action:   _paClaimStatusOf(o),
         detail:   _claimGet(o, 'reason'),
@@ -25492,6 +25538,7 @@ async function savePlayautoOrdersToLedger(silent) {
       phone2:   o.to_tel || o.order_tel || '',                    // 기타연락처
       zip:      String(o.to_zipcd || o.zipcd || ''),              // 우편번호
       invoiceNo: o.inv_no || o.invoice_no || o.invoice || o.tracking_no || o.tracking_num || o.delivery_no || o.send_no || o.send_invoice || '',  // 출고번호(운송장번호)
+      msg:      String(o.ship_msg || o.delv_msg || o.delivery_msg || o.delivery_memo || ''),   // 배송메세지
       address:  [o.to_state, o.to_city, o.to_addr1, o.to_addr2, o.addr1, o.addr2].filter(Boolean).join(' '),
       profit,                                // null 가능 — 마이너스의 margin과 동일
       template: 'playauto',
