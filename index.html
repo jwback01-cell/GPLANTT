@@ -5074,6 +5074,8 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
               </div>
               <button id="returns-fetch-mail-btn" onclick="fetchReturnFromMail()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold text-brand-blue hover:bg-brand-bg" title="네이버 메일에서 파일명에 'CS'가 포함된 반품 엑셀을 자동으로 가져와 등록합니다">📥 메일에서 가져오기</button>
               <button onclick="exportReturnData()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold hover:bg-brand-bg">엑셀 내보내기</button>
+              <button id="returns-send-mail-btn" onclick="sendReturnsToSeoulLiving(false)" class="px-4 py-2 rounded-full border border-brand-black bg-brand-black text-white text-sm font-bold hover:opacity-90" title="체크한 반품 건을 CS발주서 엑셀로 첨부해 서울리빙(seoulbjs@naver.com)으로 바로 발송합니다">📧 서울리빙 메일 발송</button>
+              <button id="returns-test-mail-btn" onclick="sendReturnsToSeoulLiving(true)" class="px-3 py-2 rounded-full border border-brand-border bg-white text-xs font-bold text-brand-gray hover:bg-brand-bg" title="같은 내용을 테스트 주소(jwback01@nate.com)로만 발송합니다">🧪 테스트</button>
               <button onclick="uploadReturnsToEcountAPI()" class="px-4 py-2 rounded-full border border-brand-blue bg-brand-blue text-white text-sm font-bold hover:opacity-90" title="이카운트 API로 직접 업로드 — 재고I → 구매관리 → 구매조회에 매입반품(음수 수량) 또는 매입(양수)으로 등록">📤 이카운트 업로드</button>
               <button id="returns-delete-btn" onclick="deleteSelectedReturns()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold text-brand-pink hover:bg-brand-bg">선택 삭제 <span id="returns-sel-count" class="ml-1 text-xs text-brand-gray" style="display:inline-block;min-width:3.4em;text-align:left;font-variant-numeric:tabular-nums">(0)</span></button>
             </div>
@@ -24784,7 +24786,12 @@ async function _refreshReturnsFromPa(keys) {
     if (r.shopOrdNo) f.shopOrdNo = r.shopOrdNo;
   });
   _saveReturns(fresh);
+  const checkedBefore = new Set([...document.querySelectorAll('#returns-tbody .returns-cb:checked')].map(cb => cb.dataset.key));
   if (typeof renderReturnData === 'function') renderReturnData();
+  if (checkedBefore.size) {   // 표를 다시 그려도 체크 상태 유지
+    document.querySelectorAll('#returns-tbody .returns-cb').forEach(cb => { if (checkedBefore.has(cb.dataset.key)) cb.checked = true; });
+    updateReturnsSelCount();
+  }
   return { error };
 }
 async function exportPaClaims() {
@@ -30276,7 +30283,7 @@ function renderReturnData() {
   if (tbody) {
     tbody.innerHTML = pageRows.map(r => `<tr class="border-t border-brand-border hover:bg-brand-bg/40">
       <td class="px-4 py-3"><input type="checkbox" class="returns-cb" data-key="${escHtml(r._key || '')}" onchange="updateReturnsSelCount()"></td>
-      <td class="px-4 py-3 text-xs whitespace-nowrap">${escHtml(r.recvName || '-')}</td>
+      <td class="px-4 py-3 text-xs whitespace-nowrap">${escHtml(r.recvName || '-')}${r._csMailedAt ? ` <span class="ml-1 px-1.5 py-0.5 rounded-full bg-brand-green-light text-brand-green text-[10px] font-bold" title="서울리빙 메일 발송: ${escHtml(r._csMailedAt)}">📧 ${escHtml(String(r._csMailedAt).slice(5, 10).replace('-', '/'))}</span>` : ''}</td>
       <td class="px-4 py-3 text-xs whitespace-nowrap">${escHtml(r.vendor || '-')}</td>
       <td class="px-4 py-3 text-xs text-right whitespace-nowrap">${Number(r.qty || 0).toLocaleString('ko-KR')}</td>
       <td class="px-4 py-3 text-xs">${escHtml(r.itemName || '-')}</td>
@@ -30424,21 +30431,83 @@ function _csExpandSet(itemName, qty, sku) {
 }
 
 let _returnExportBusy = false;
-async function exportReturnData() {
+async function _runReturnExport(btn, mode) {
   if (_returnExportBusy) return;
   _returnExportBusy = true;
-  const btn = document.querySelector('button[onclick="exportReturnData()"]');
   const orig = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="animate-pulse">송장번호 확인 중...</span>'; }
-  try { await _exportReturnDataImpl(); }
+  try { await _exportReturnDataImpl(mode, btn); }
   finally { _returnExportBusy = false; if (btn) { btn.disabled = false; btn.innerHTML = orig; } }
 }
-async function _exportReturnDataImpl() {
+async function exportReturnData() {
+  return _runReturnExport(document.querySelector('button[onclick="exportReturnData()"]'), 'download');
+}
+// CS발주서를 다운로드 없이 서울리빙으로 바로 메일 발송 (testMode: 테스트 주소로만)
+async function sendReturnsToSeoulLiving(testMode) {
+  return _runReturnExport(document.getElementById(testMode ? 'returns-test-mail-btn' : 'returns-send-mail-btn'), testMode ? 'test-email' : 'email');
+}
+// 발송 확인 → 발송 → 발송일 기록
+async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, testMode, btn) {
+  const toEmail = testMode ? 'jwback01@nate.com' : SEOULLIVING_TO_EMAIL;
+  const lines = target.slice(0, 8).map(r => `· ${r.recvName || '-'} / ${r.itemName || '-'} (${Number(r.qty) || 0}개) — ${r.action || '처리사항 없음'}`).join('\n')
+    + (target.length > 8 ? `\n…외 ${target.length - 8}건` : '');
+  const warns = [];
+  const names = list => list.slice(0, 5).map(r => r.recvName || '-').join(', ') + (list.length > 5 ? ` 외 ${list.length - 5}건` : '');
+  const mailed = target.filter(r => r._csMailedAt);
+  if (mailed.length) warns.push(`이미 발송한 건 포함: ${names(mailed)}`);
+  if (noInvoice.length) warns.push(`출고번호(송장번호) 빈칸: ${names(noInvoice)}`);
+  if (paError) warns.push('플레이오토 조회 실패로 빠진 값을 채우지 못했습니다: ' + paError);
+  if (btn) btn.innerHTML = '발송 확인 대기';
+  const ok = await gConfirm(
+    `받는사람: ${toEmail}\n첨부파일: ${fileName}\n\n${lines}` + (warns.length ? '\n\n⚠ ' + warns.join('\n⚠ ') : ''),
+    { title: `${testMode ? '[테스트] ' : ''}CS발주서 ${target.length}건을 메일로 보낼까요?`, okText: '발송', cancelText: '취소' });
+  if (!ok) return;
+  if (btn) btn.innerHTML = '<span class="animate-pulse">메일 발송 중...</span>';
+  try {
+    const response = await fetch('/api/send-mail', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: toEmail,
+        subject: testMode ? `[테스트] ${fileName}` : fileName,
+        fromName: '지플랜',
+        message:
+          (testMode ? `※ 이 메일은 테스트 발송입니다 (수신처: ${toEmail})\n\n` : '') +
+          `지플랜\n` +
+          `인천 미추홀구 토금남로4번길 12, 더젠시티 504호\n\n` +
+          `O. 070-4509-1408\n` +
+          `M. 010-9925-4445\n` +
+          `E-mail : gplan23@naver.com`,
+        fileName,
+        fileBase64: XLSX.write(wb, { bookType: 'xlsx', type: 'base64' }),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error((data.error || `HTTP ${response.status}`) + (data.hint ? '\n' + data.hint : ''));
+  } catch (err) {
+    console.error('[CS발주서 메일] 실패:', err);
+    showAppAlert('메일 발송 실패', String(err.message || err) + '\n\n네트워크 오류였다면 실제로는 발송됐을 수 있으니, 다시 보내기 전에 네이버 보낸메일함을 확인해 주세요.', { type: 'warning' });
+    return;
+  }
+  if (!testMode) {
+    const d = new Date();
+    const at = `${_ymdString(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const sentKeys = new Set(target.map(r => r._key).filter(Boolean));
+    const rows = _loadReturns();
+    rows.forEach(r => { if (sentKeys.has(r._key)) r._csMailedAt = at; });
+    _saveReturns(rows);
+    renderReturnData();
+  }
+  showAppAlert('메일 발송 완료', `${toEmail} 로 ${target.length}건을 보냈습니다.\n첨부파일: ${fileName}`, { type: 'success' });
+}
+async function _exportReturnDataImpl(mode, btn) {
+  const isMail = mode === 'email' || mode === 'test-email';
   const all = _loadReturns();
   if (!all.length) { showAppAlert('내보낼 데이터 없음', '저장된 반품 데이터가 없습니다.', 'info'); return; }
   // 1순위 체크된 행, 2순위 필터, 3순위 전체
   const checkedKeys = new Set([...document.querySelectorAll('#returns-tbody .returns-cb:checked')].map(cb => cb.dataset.key));
   let target, selectedOnly = false;
+  if (isMail && !checkedKeys.size) { showAppAlert('보낼 건을 체크해 주세요', '메일은 체크한 반품 건만 발송합니다. 목록 왼쪽 체크박스를 선택한 뒤 다시 눌러 주세요.', 'info'); return; }
   if (checkedKeys.size) { target = all.filter(r => checkedKeys.has(r._key)); selectedOnly = true; }
   else { const filtered = _filterReturnsByUI(all); target = filtered.length ? filtered : all; }
   if (!target.length) { showAppAlert('내보낼 데이터 없음', '체크된 반품이 없습니다. 행을 체크하거나 날짜 필터를 조정하세요.', 'info'); return; }
@@ -30521,7 +30590,9 @@ async function _exportReturnDataImpl() {
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const _d = new Date();
   const stamp = String(_d.getFullYear()).slice(2) + String(_d.getMonth() + 1).padStart(2, '0') + String(_d.getDate()).padStart(2, '0');
-  XLSX.writeFile(wb, `CS발주서 (지플랜)_${stamp}.xlsx`);
+  const fileName = `CS발주서 (지플랜)_${stamp}.xlsx`;
+  if (isMail) { await _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, mode === 'test-email', btn); return; }
+  XLSX.writeFile(wb, fileName);
   if (noInvoice.length) {
     showAppAlert('송장번호를 찾지 못한 건이 있습니다',
       `${noInvoice.length}건은 출고번호를 빈칸으로 내보냈습니다. 반품 데이터의 [수정]에서 직접 입력할 수 있습니다.\n\n` +
