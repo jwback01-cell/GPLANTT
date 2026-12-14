@@ -24665,29 +24665,127 @@ function _claimShipMsg(o) {
   const m = _findUploadMatchForClaim(o);
   return String((m && m.msg) || '').trim();
 }
-// 예전에 주문번호로 저장된 반품 데이터 보정 — 클레임을 다시 수집하면 송장번호/배송메세지를 채운다.
-//   사용자가 직접 고친 값은 건드리지 않음(출고번호는 주문번호와 똑같을 때만, 배송메세지는 비어 있을 때만).
-function _backfillReturnsFromClaims() {
-  const rows = _loadReturns();
+// 반품 행의 쇼핑몰 주문번호 — 새 저장분은 shopOrdNo, 예전 저장분은 함께 만들어진 업로드 데이터 행의 orderNo 로 확인
+function _returnShopOrdNo(r, upByKey) {
+  if (r.shopOrdNo) return String(r.shopOrdNo).trim();
+  const up = r._key && upByKey ? upByKey.get(r._key) : null;
+  return String((up && up.orderNo) || '').trim();
+}
+function _returnUploadMap() {
+  const m = new Map();
+  try { _loadUploadData().forEach(u => { if (u && u._retKey) m.set(u._retKey, u); }); } catch (_) {}
+  return m;
+}
+// 출고번호 칸에 송장번호가 아니라 주문번호가 들어 있는 행인지
+function _returnHasOrderNoAsInvoice(r, upByKey) {
+  if (!r || !r._fromPaClaim) return false;
+  const k = _returnShopOrdNo(r, upByKey);
+  return !!k && String(r.orderNo || '').trim() === k;
+}
+// 플레이오토 주문 목록으로 반품 행의 송장번호/배송메세지 채우기 (rows 를 직접 수정, 바뀐 건수 반환)
+//   사용자가 직접 고친 값은 건드리지 않음(출고번호는 비었거나 주문번호일 때만, 배송메세지는 비어 있을 때만).
+function _fillReturnsFromOrders(rows, orders) {
+  const upByKey = _returnUploadMap();
   let changed = 0;
   rows.forEach(r => {
-    if (!r || !r._fromPaClaim) return;
-    const key = String(r.shopOrdNo || r.orderNo || '').trim();
-    if (!key) return;
-    const same = _paClaims.filter(o => _claimOrderNo(o) === key);
-    const o = same.find(x => r.sku && String(_claimGet(x, 'sku')) === String(r.sku)) || (same.length === 1 ? same[0] : null);
+    if (!r) return;
+    const cur = String(r.orderNo || '').trim();
+    let o = null, key = '';
+    if (r._fromPaClaim) {
+      key = _returnShopOrdNo(r, upByKey) || cur;
+      if (!key) return;
+      const same = orders.filter(x => _claimOrderNo(x) === key);
+      o = same.find(x => r.sku && String(_claimGet(x, 'sku')) === String(r.sku))
+        || same.find(x => _claimInvoiceNo(x)) || same[0] || null;
+    } else if (r._fromUpload && cur) {
+      // 업로드 데이터에서 반품 처리한 행 — 송장번호로 원래 주문을 찾아 배송메세지만 보충
+      o = orders.find(x => String(x.invoice_no || '').trim() === cur) || null;
+    }
     if (!o) return;
     const inv = _claimInvoiceNo(o), msg = _claimShipMsg(o);
     let hit = false;
-    if (inv && inv !== r.orderNo && (!r.orderNo || String(r.orderNo).trim() === key)) { r.shopOrdNo = key; r.orderNo = inv; hit = true; }
+    if (r._fromPaClaim && inv && inv !== cur && (!cur || cur === key)) { r.shopOrdNo = key; r.orderNo = inv; hit = true; }
     if (msg && !r.shipMemo) { r.shipMemo = msg; hit = true; }
     if (hit) changed++;
   });
+  return changed;
+}
+// 클레임 수집 직후: 기존 반품 데이터 보정
+function _backfillReturnsFromClaims() {
+  const rows = _loadReturns();
+  const changed = _fillReturnsFromOrders(rows, _paClaims);
   if (changed) {
     _saveReturns(rows);
     if (typeof renderReturnData === 'function') renderReturnData();
   }
   return changed;
+}
+// 엑셀 내보내기 직전: 송장번호/배송메세지가 빠진 행을 플레이오토에서 찾아 채우고 저장
+//   반환: { error } — 조회 실패해도 내보내기는 계속 진행
+async function _refreshReturnsFromPa(keys) {
+  const rows = _loadReturns();
+  const upByKey = _returnUploadMap();
+  const limitDay = _paAddDays(_ymdString(new Date()), -90);
+  const need = rows.filter(r => r._key && keys.has(r._key)
+    && (r._fromPaClaim ? (!r.orderNo || !r.shipMemo || _returnHasOrderNoAsInvoice(r, upByKey)) : (r._fromUpload && r.orderNo && !r.shipMemo)));
+  if (!need.length) return { error: '' };
+  let error = '';
+  // 1) 플레이오토 — 주문일 주변만 조회 (상태 무관)
+  try {
+    if (!_loadPaKey() || !_loadPaAuth()) throw new Error('플레이오토 API 설정이 없습니다.');
+    const days = need.map(r => _normReturnOutDate(r.outDate)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= limitDay).sort();
+    const windows = [];
+    days.forEach(d => {
+      const from = _paAddDays(d, -7), to = _paAddDays(d, 1);
+      const last = windows[windows.length - 1];
+      if (last && from <= last.to && to <= _paAddDays(last.from, 20)) { if (to > last.to) last.to = to; }
+      else windows.push({ from, to });
+    });
+    const orders = [];
+    for (const w of windows) {
+      const data = await _paFetch('/orders', { method: 'POST', body: JSON.stringify({
+        start: 0, length: 1000, date_type: 'wdate', masking_yn: false, bundle_yn: false, orderby: 'wdate desc',
+        sdate: w.from + ' 00:00:00', edate: w.to + ' 23:59:59',
+      }) });
+      orders.push(...(_paUnwrap(data) || []));
+    }
+    console.log('[반품 export] 플레이오토 조회', windows, orders.length + '건');
+    _fillReturnsFromOrders(need, orders);
+    // 목록에 배송메세지/송장이 안 내려온 클레임 건은 주문 상세로 한 번 더 확인
+    for (const r of need.filter(x => x._fromPaClaim && (!x.shipMemo || _returnHasOrderNoAsInvoice(x, upByKey) || !x.orderNo)).slice(0, 30)) {
+      const key = _returnShopOrdNo(r, upByKey) || String(r.orderNo || '').trim();
+      const o = orders.find(x => key && _claimOrderNo(x) === key && x.uniq);
+      if (!o) continue;
+      const raw0 = await _paFetch('/order/' + encodeURIComponent(o.uniq), { method: 'GET' });
+      const raw = (raw0 && (raw0.data || raw0.result || raw0)) || {};
+      const od = (Array.isArray(raw.order_data) ? raw.order_data[0] : raw.order_data) || {};
+      ['invoice_no', 'ship_msg'].forEach(k => { if (!o[k] && od[k]) o[k] = od[k]; });
+      _fillReturnsFromOrders([r], [o]);
+    }
+  } catch (e) { error = e.message || String(e); console.warn('[반품 export] 플레이오토 조회 실패:', e); }
+  // 2) 송장 업로드 기록 (받는분 + 연락처, 주문일 이후 14일 이내 기록만)
+  const recs = _loadInvoiceRecords();
+  need.forEach(r => {
+    if (!r._fromPaClaim || (r.orderNo && !_returnHasOrderNoAsInvoice(r, upByKey))) return;
+    const rec = r.recvName && r.phone ? recs[_invStorageKey(r.recvName, r.phone)] : null;
+    const day = _normReturnOutDate(r.outDate), at = String((rec && rec.updated_at) || '').slice(0, 10);
+    if (rec && rec.invoice_no && day && at >= day && at <= _paAddDays(day, 14)) {
+      r.shopOrdNo = _returnShopOrdNo(r, upByKey) || String(r.orderNo || '');
+      r.orderNo = String(rec.invoice_no);
+    }
+  });
+  // 조회하는 동안 바뀌었을 수 있으므로 최신 데이터에 해당 값만 반영
+  const fresh = _loadReturns();
+  const byKey = new Map(need.map(r => [r._key, r]));
+  fresh.forEach(f => {
+    const r = byKey.get(f._key);
+    if (!r) return;
+    f.orderNo = r.orderNo; f.shipMemo = r.shipMemo;
+    if (r.shopOrdNo) f.shopOrdNo = r.shopOrdNo;
+  });
+  _saveReturns(fresh);
+  if (typeof renderReturnData === 'function') renderReturnData();
+  return { error };
 }
 async function exportPaClaims() {
   if (!_paClaims.length) { showAppAlert('데이터 없음', '먼저 클레임 주문을 수집해 주세요.', 'warn'); return; }
@@ -30325,7 +30423,17 @@ function _csExpandSet(itemName, qty, sku) {
   } catch (_) { return null; }
 }
 
+let _returnExportBusy = false;
 async function exportReturnData() {
+  if (_returnExportBusy) return;
+  _returnExportBusy = true;
+  const btn = document.querySelector('button[onclick="exportReturnData()"]');
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="animate-pulse">송장번호 확인 중...</span>'; }
+  try { await _exportReturnDataImpl(); }
+  finally { _returnExportBusy = false; if (btn) { btn.disabled = false; btn.innerHTML = orig; } }
+}
+async function _exportReturnDataImpl() {
   const all = _loadReturns();
   if (!all.length) { showAppAlert('내보낼 데이터 없음', '저장된 반품 데이터가 없습니다.', 'info'); return; }
   // 1순위 체크된 행, 2순위 필터, 3순위 전체
@@ -30334,6 +30442,14 @@ async function exportReturnData() {
   if (checkedKeys.size) { target = all.filter(r => checkedKeys.has(r._key)); selectedOnly = true; }
   else { const filtered = _filterReturnsByUI(all); target = filtered.length ? filtered : all; }
   if (!target.length) { showAppAlert('내보낼 데이터 없음', '체크된 반품이 없습니다. 행을 체크하거나 날짜 필터를 조정하세요.', 'info'); return; }
+
+  // 송장번호/배송메세지가 빠진 행을 먼저 보충
+  const targetKeys = new Set(target.map(r => r._key));
+  const { error: paError } = await _refreshReturnsFromPa(targetKeys);
+  { const m = new Map(_loadReturns().map(r => [r._key, r])); target = target.map(r => m.get(r._key) || r); }
+  const _upByKey = _returnUploadMap();
+  const invoiceOf = r => _returnHasOrderNoAsInvoice(r, _upByKey) ? '' : String(r.orderNo || '');   // 주문번호는 출고번호로 내보내지 않음
+  const noInvoice = target.filter(r => r._fromPaClaim && !invoiceOf(r));
 
   // 셀 색상 라이브러리 로드 (실패해도 색상 없이 진행)
   try { await _ensureXlsxStyle(); } catch (e) { console.warn('[반품 export]', e); }
@@ -30355,7 +30471,7 @@ async function exportReturnData() {
         name,
         String(r.shipType || ''),
         String(r.payType || ''),
-        String(r.orderNo || ''),
+        invoiceOf(r),
         String(r.shipMemo || ''),
         fmtMD(_normReturnOutDate(r.outDate) || r.outDate || ''),
         String(r.action || ''),
@@ -30406,6 +30522,15 @@ async function exportReturnData() {
   const _d = new Date();
   const stamp = String(_d.getFullYear()).slice(2) + String(_d.getMonth() + 1).padStart(2, '0') + String(_d.getDate()).padStart(2, '0');
   XLSX.writeFile(wb, `CS발주서 (지플랜)_${stamp}.xlsx`);
+  if (noInvoice.length) {
+    showAppAlert('송장번호를 찾지 못한 건이 있습니다',
+      `${noInvoice.length}건은 출고번호를 빈칸으로 내보냈습니다. 반품 데이터의 [수정]에서 직접 입력할 수 있습니다.\n\n` +
+      noInvoice.slice(0, 5).map(r => `· ${r.recvName || '-'} / ${r.itemName || '-'}`).join('\n') +
+      (noInvoice.length > 5 ? `\n…외 ${noInvoice.length - 5}건` : '') +
+      (paError ? `\n\n플레이오토 조회 실패: ${paError}` : ''), 'warn');
+  } else if (paError) {
+    showAppAlert('배송메세지를 확인하지 못했습니다', '플레이오토 조회 실패: ' + paError, 'warn');
+  }
 }
 
 // ── 이카운트 매출반품(매출 반품 등록) 양식 엑셀 다운로드 ────────────────
