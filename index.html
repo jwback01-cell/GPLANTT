@@ -5072,10 +5072,8 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
                 <svg class="absolute left-3 top-1/2 -translate-y-1/2 text-brand-gray pointer-events-none" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input id="returns-search" type="text" placeholder="이름·상품명·처리사항·내용 검색" oninput="renderReturnData()" class="pl-9 pr-3 py-1.5 rounded-full border border-brand-border bg-brand-bg text-sm font-medium outline-none focus:border-brand-black w-60">
               </div>
-              <button id="returns-fetch-mail-btn" onclick="fetchReturnFromMail()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold text-brand-blue hover:bg-brand-bg" title="네이버 메일에서 파일명에 'CS'가 포함된 반품 엑셀을 자동으로 가져와 등록합니다">📥 메일에서 가져오기</button>
               <button onclick="exportReturnData()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold hover:bg-brand-bg">엑셀 내보내기</button>
-              <button id="returns-send-mail-btn" onclick="sendReturnsToSeoulLiving(false)" class="px-4 py-2 rounded-full border border-brand-black bg-brand-black text-white text-sm font-bold hover:opacity-90" title="체크한 반품 건을 CS발주서 엑셀로 첨부해 서울리빙(seoulbjs@naver.com)으로 바로 발송합니다">📧 서울리빙 메일 발송</button>
-              <button id="returns-test-mail-btn" onclick="sendReturnsToSeoulLiving(true)" class="px-3 py-2 rounded-full border border-brand-border bg-white text-xs font-bold text-brand-gray hover:bg-brand-bg" title="같은 내용을 테스트 주소(jwback01@nate.com)로만 발송합니다">🧪 테스트</button>
+              <button id="returns-send-mail-btn" onclick="sendReturnsToSeoulLiving()" class="px-4 py-2 rounded-full border border-brand-black bg-brand-black text-white text-sm font-bold hover:opacity-90" title="체크한 반품 건을 CS발주서 엑셀로 첨부해 서울리빙(seoulbjs@naver.com)으로 바로 발송합니다">📧 서울리빙 메일 발송</button>
               <button onclick="uploadReturnsToEcountAPI()" class="px-4 py-2 rounded-full border border-brand-blue bg-brand-blue text-white text-sm font-bold hover:opacity-90" title="이카운트 API로 직접 업로드 — 재고I → 구매관리 → 구매조회에 매입반품(음수 수량) 또는 매입(양수)으로 등록">📤 이카운트 업로드</button>
               <button id="returns-delete-btn" onclick="deleteSelectedReturns()" class="px-4 py-2 rounded-full border border-brand-border bg-white text-sm font-bold text-brand-pink hover:bg-brand-bg">선택 삭제 <span id="returns-sel-count" class="ml-1 text-xs text-brand-gray" style="display:inline-block;min-width:3.4em;text-align:left;font-variant-numeric:tabular-nums">(0)</span></button>
             </div>
@@ -19638,118 +19636,6 @@ function downloadExternalOrderSourceTemplate() {
   XLSX.writeFile(wb, '외부업체_주문_업로드_양식.xlsx');
 }
 
-// 네이버 메일에서 반품(CS) 엑셀 자동 가져오기 — 파일명에 'CS' 포함된 첨부
-async function fetchReturnFromMail() {
-  const btn = document.getElementById('returns-fetch-mail-btn');
-  const origHtml = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="animate-pulse">메일 조회 중...</span>'; }
-  try {
-    // 발신자 필터 없이 조회 — 최신 8건(1페이지)만 확인한다.
-    //   한 번에 limit=50 을 요청하면 IMAP 연결 지연 + 구조 조회가 겹쳐 Vercel 함수 제한시간(10초)을
-    //   넘겨 504가 나던 문제가 있었음. 여러 페이지를 순회할 필요 없이(원하는 메일은 항상 최신 것들
-    //   사이에 있음) 1페이지만 빠르게 확인(사용자 요청 2026-09-11) — bodyStructure 정렬 버그도 수정됨.
-    const BATCH = 8;
-    let items = [];
-    let allItemsSeen = [];
-    {
-      const apiUrl = '/api/naver-mail-fetch?days=30&limit=' + BATCH + '&offset=0&sender=&filenamePattern=' + encodeURIComponent('CS');
-      console.log('[반품 메일 가져오기] 요청 URL:', apiUrl);
-      const res = await fetch(apiUrl);
-      const data = await res.json().catch(() => ({}));
-      console.log('[반품 메일 가져오기] 응답:', data);
-      if (!res.ok) {
-        const err = data.error || ('HTTP ' + res.status);
-        throw new Error(err + (data.hint ? '\n\n' + data.hint : ''));
-      }
-      allItemsSeen = data.items || [];
-      // 클라이언트 안전망 — 파일명에 'CS' 포함, '발주' 단독은 제외 (CS만 매칭)
-      items = allItemsSeen.filter(it => /CS/i.test(String(it.fileName || '')));
-    }
-    if (items.length === 0) {
-      const sampleNames = allItemsSeen.slice(0, 5).map(it => '· ' + (it.fileName || '(이름없음)')).join('\n');
-      const sampleNote = sampleNames ? `\n\n조회된 다른 첨부 (예시):\n${sampleNames}` : '';
-      showAppAlert('가져올 메일 없음', `파일명에 "CS" 가 포함된 엑셀 첨부 메일이 최근 30일 내에 없습니다.${sampleNote}`, 'info');
-      return;
-    }
-    if (items.length > 1) {
-      console.log('[반품 메일 가져오기] 매칭 ' + items.length + '건 중 가장 최신 1건만 처리:',
-        items.map(it => ({ date: it.date, subject: it.subject, fileName: it.fileName, from: it.from })));
-    }
-    const it = items[0];
-    console.log('[반품 메일 가져오기] 처리 대상:', { date: it.date, subject: it.subject, fileName: it.fileName });
-
-    // base64 → File
-    const binary = atob(it.fileBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const mimeMap = {
-      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      xls:  'application/vnd.ms-excel',
-      csv:  'text/csv',
-    };
-    const ext = (it.fileName.split('.').pop() || '').toLowerCase();
-    const mime = mimeMap[ext] || 'application/octet-stream';
-    const file = new File([bytes], it.fileName, { type: mime });
-
-    // 메일 제목/파일명/메일 날짜에서 일자 추출 (이카운트 매출반품 일자로 사용)
-    //   1순위: 제목/파일명 안의 YYMMDD 또는 YYYYMMDD (예: '_260601_', '20260601')
-    //   2순위: it.date (ISO datetime)
-    let mailDate = '';
-    try {
-      const haystack = `${it.subject || ''} ${it.fileName || ''}`;
-      // YYYYMMDD (8자리)
-      let m = haystack.match(/(20\d{6})/);
-      if (m) {
-        const s = m[1];
-        mailDate = `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}`;
-      } else {
-        // YYMMDD (6자리)
-        m = haystack.match(/_(\d{6})[._\-)\s]/);
-        if (!m) m = haystack.match(/(\d{6})/);
-        if (m) {
-          const s = m[1];
-          mailDate = `20${s.slice(0,2)}-${s.slice(2,4)}-${s.slice(4,6)}`;
-        }
-      }
-      if (!mailDate && it.date) {
-        const d = new Date(it.date);
-        if (!isNaN(d.getTime())) {
-          mailDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-        }
-      }
-    } catch (_) {}
-    window._returnMailDate = mailDate;
-    console.log(`[반품 메일 가져오기] 추출된 일자: ${mailDate || '(없음)'}`);
-
-    // _uploadTemplate 을 'return' 으로 강제 후 업로드 데이터 처리 함수 호출
-    // (FileReader 비동기라 finally 에서 원복하면 너무 일찍 풀림 — 처리 끝난 뒤 잠시 후 복원)
-    const prevTpl = _uploadTemplate;
-    _uploadTemplate = 'return';
-    // 양식 버튼 표시도 '반품' 으로 맞춤 (사용자 시각 피드백)
-    try { setUploadTemplate && setUploadTemplate('return'); } catch(_) {}
-    const dateStr = it.date ? new Date(it.date).toLocaleString('ko-KR') : '(시간 정보 없음)';
-    console.log(`[반품 메일 가져오기] ${it.fileName} 처리 시작 (${dateStr})`);
-    _handleUploadFile(file);
-    // 처리 완료 후(약 1초) 날짜 필터 '전체' 로 리셋하여 새로 추가된 행 즉시 표시
-    setTimeout(() => {
-      try {
-        const ds = document.getElementById('returns-date-start');
-        const de = document.getElementById('returns-date-end');
-        if (ds) ds.value = '';
-        if (de) de.value = '';
-        if (typeof renderReturnData === 'function') renderReturnData();
-      } catch (_) {}
-      _uploadTemplate = prevTpl;
-      window._returnMailDate = '';   // 다음 일반 업로드에 영향 안 가도록 초기화
-    }, 1500);
-  } catch (e) {
-    console.error('[반품 메일 가져오기] 실패:', e);
-    showAppAlert('가져오기 실패', e.message || String(e), 'error');
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = origHtml; }
-  }
-}
-
 // 네이버 메일에서 외부업체 발주서 자동 가져오기 — '다올 버즈에어팟류' 키워드가 들어간 첨부 엑셀
 async function fetchExternalOrderFromMail() {
   const btn = document.getElementById('ext-upload-fetch-mail-btn');
@@ -30442,13 +30328,13 @@ async function _runReturnExport(btn, mode) {
 async function exportReturnData() {
   return _runReturnExport(document.querySelector('button[onclick="exportReturnData()"]'), 'download');
 }
-// CS발주서를 다운로드 없이 서울리빙으로 바로 메일 발송 (testMode: 테스트 주소로만)
-async function sendReturnsToSeoulLiving(testMode) {
-  return _runReturnExport(document.getElementById(testMode ? 'returns-test-mail-btn' : 'returns-send-mail-btn'), testMode ? 'test-email' : 'email');
+// CS발주서를 다운로드 없이 서울리빙으로 바로 메일 발송
+async function sendReturnsToSeoulLiving() {
+  return _runReturnExport(document.getElementById('returns-send-mail-btn'), 'email');
 }
 // 발송 확인 → 발송 → 발송일 기록
-async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, testMode, btn) {
-  const toEmail = testMode ? 'jwback01@nate.com' : SEOULLIVING_TO_EMAIL;
+async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, btn) {
+  const toEmail = SEOULLIVING_TO_EMAIL;
   const lines = target.slice(0, 8).map(r => `· ${r.recvName || '-'} / ${r.itemName || '-'} (${Number(r.qty) || 0}개) — ${r.action || '처리사항 없음'}`).join('\n')
     + (target.length > 8 ? `\n…외 ${target.length - 8}건` : '');
   const warns = [];
@@ -30460,7 +30346,7 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, tes
   if (btn) btn.innerHTML = '발송 확인 대기';
   const ok = await gConfirm(
     `받는사람: ${toEmail}\n첨부파일: ${fileName}\n\n${lines}` + (warns.length ? '\n\n⚠ ' + warns.join('\n⚠ ') : ''),
-    { title: `${testMode ? '[테스트] ' : ''}CS발주서 ${target.length}건을 메일로 보낼까요?`, okText: '발송', cancelText: '취소' });
+    { title: `CS발주서 ${target.length}건을 메일로 보낼까요?`, okText: '발송', cancelText: '취소' });
   if (!ok) return;
   if (btn) btn.innerHTML = '<span class="animate-pulse">메일 발송 중...</span>';
   try {
@@ -30469,10 +30355,9 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, tes
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         to: toEmail,
-        subject: testMode ? `[테스트] ${fileName}` : fileName,
+        subject: fileName,
         fromName: '지플랜',
         message:
-          (testMode ? `※ 이 메일은 테스트 발송입니다 (수신처: ${toEmail})\n\n` : '') +
           `지플랜\n` +
           `인천 미추홀구 토금남로4번길 12, 더젠시티 504호\n\n` +
           `O. 070-4509-1408\n` +
@@ -30489,7 +30374,7 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, tes
     showAppAlert('메일 발송 실패', String(err.message || err) + '\n\n네트워크 오류였다면 실제로는 발송됐을 수 있으니, 다시 보내기 전에 네이버 보낸메일함을 확인해 주세요.', { type: 'warning' });
     return;
   }
-  if (!testMode) {
+  {
     const d = new Date();
     const at = `${_ymdString(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     const sentKeys = new Set(target.map(r => r._key).filter(Boolean));
@@ -30501,7 +30386,7 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, tes
   showAppAlert('메일 발송 완료', `${toEmail} 로 ${target.length}건을 보냈습니다.\n첨부파일: ${fileName}`, { type: 'success' });
 }
 async function _exportReturnDataImpl(mode, btn) {
-  const isMail = mode === 'email' || mode === 'test-email';
+  const isMail = mode === 'email';
   const all = _loadReturns();
   if (!all.length) { showAppAlert('내보낼 데이터 없음', '저장된 반품 데이터가 없습니다.', 'info'); return; }
   // 1순위 체크된 행, 2순위 필터, 3순위 전체
@@ -30591,7 +30476,7 @@ async function _exportReturnDataImpl(mode, btn) {
   const _d = new Date();
   const stamp = String(_d.getFullYear()).slice(2) + String(_d.getMonth() + 1).padStart(2, '0') + String(_d.getDate()).padStart(2, '0');
   const fileName = `CS발주서 (지플랜)_${stamp}.xlsx`;
-  if (isMail) { await _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, mode === 'test-email', btn); return; }
+  if (isMail) { await _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, btn); return; }
   XLSX.writeFile(wb, fileName);
   if (noInvoice.length) {
     showAppAlert('송장번호를 찾지 못한 건이 있습니다',
