@@ -30390,11 +30390,7 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, btn
   if (mailed.length) warns.push(`이미 발송한 건 포함: ${names(mailed)}`);
   if (noInvoice.length) warns.push(`출고번호(송장번호) 빈칸: ${names(noInvoice)}`);
   if (paError) warns.push('플레이오토 조회 실패로 빠진 값을 채우지 못했습니다: ' + paError);
-  if (btn) btn.innerHTML = '발송 확인 대기';
-  const ok = await gConfirm(
-    `받는사람: ${toEmail}\n첨부파일: ${fileName}\n\n${lines}` + (warns.length ? '\n\n⚠ ' + warns.join('\n⚠ ') : ''),
-    { title: `CS발주서 ${target.length}건을 메일로 보낼까요?`, okText: '발송', cancelText: '취소' });
-  if (!ok) return;
+  // 확인 팝업 없이 바로 발송 (주의 사항은 발송 완료 알림에 함께 표시)
   if (btn) btn.innerHTML = '<span class="animate-pulse">메일 발송 중...</span>';
   try {
     const response = await fetch('/api/send-mail', {
@@ -30430,7 +30426,7 @@ async function _mailReturnWorkbook(wb, fileName, target, noInvoice, paError, btn
     _saveReturns(rows);
     renderReturnData();
   }
-  showAppAlert('메일 발송 완료', `${toEmail} 로 ${target.length}건을 보냈습니다.\n첨부파일: ${fileName}`, { type: 'success' });
+  showAppAlert('메일 발송 완료', `${toEmail} 로 ${target.length}건을 보냈습니다.\n첨부파일: ${fileName}\n\n${lines}` + (warns.length ? '\n\n⚠ ' + warns.join('\n⚠ ') : ''), { type: warns.length ? 'warning' : 'success' });
 }
 async function _exportReturnDataImpl(mode, btn) {
   const isMail = mode === 'email';
