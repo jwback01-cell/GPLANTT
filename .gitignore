@@ -34,3 +34,6 @@ Thumbs.db
 
 # 외부 API 임시 응답 파일 (인증 토큰 노출 위험)
 plto_api*.json
+
+# 사무실 PC 중계 토큰 (절대 커밋 금지)
+.gplan-relay-token

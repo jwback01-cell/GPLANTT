@@ -17353,7 +17353,7 @@ function openCoupangSpendDialog() {
       statusEl.style.color = '#888';
       statusEl.textContent = '1/3 보고서 생성 요청 중...';
       const createUrl = `/api/coupang-ads-spend?action=create&from=${from}&to=${to}`;
-      const createR = await fetch(createUrl, { headers });
+      const createR = await _ipFetch(createUrl, { headers });
       const createT = await createR.text();
       let createData; try { createData = JSON.parse(createT); } catch (_) { createData = { error: 'JSON 파싱 실패', detail: createT.slice(0, 300) }; }
       console.log('[쿠팡 광고비] create 응답:', createData);
@@ -17370,7 +17370,7 @@ function openCoupangSpendDialog() {
         statusEl.textContent = `2/3 보고서 생성 대기 중... (${i+1}/24, ${(i*5)}초 경과${lastStatus ? ', 상태: ' + lastStatus : ''})`;
         await new Promise(res => setTimeout(res, 5000));
         const pollUrl = `/api/coupang-ads-spend?action=poll&reportId=${encodeURIComponent(reportId)}`;
-        const pollR = await fetch(pollUrl, { headers });
+        const pollR = await _ipFetch(pollUrl, { headers });
         const pollT = await pollR.text();
         let pollData; try { pollData = JSON.parse(pollT); } catch (_) { pollData = { error: 'JSON 파싱 실패' }; }
         console.log(`[쿠팡 광고비] poll #${i+1}:`, pollData);
@@ -23160,6 +23160,53 @@ async function savePlayautoKey() {
   showAppAlert('저장 완료', '플레이오토 API 설정이 저장되었습니다.\nAPI Key: ' + mask(k) + '\n솔루션 인증키: ' + mask(a) + cloudMsg, { type: cloudMsg ? 'warning' : 'success' });
 }
 
+// ── 사무실 PC 중계 — 다른 PC/다른 IP 에서도 IP 제한 API(플레이오토·쿠팡 광고비) 사용 ──
+//  사무실 PC 의 로컬 서버가 Cloudflare 터널 주소를 열고, 사무실 PC 에서 GPLAN(localhost:8000)을 열면
+//  주소·토큰을 클라우드 설정(gplan_relay_v1, 로그인 사용자 전용)에 올린다. 다른 곳에서는 그 주소로 요청을 보낸다.
+const GPLAN_RELAY_KEY = 'gplan_relay_v1';
+function _isOfficeLocal() { return /^(localhost|127\.0\.0\.1)$/.test(location.hostname); }
+function _relayInfo() {
+  try { const r = JSON.parse(localStorage.getItem(GPLAN_RELAY_KEY) || 'null'); return r && r.url && r.token ? r : null; } catch (_) { return null; }
+}
+function _useRelay() { return !_isOfficeLocal() && !!_relayInfo(); }
+// 클라우드에서 최신 중계 주소 다시 읽기 (사무실 PC 재부팅 등으로 주소가 바뀌었을 때)
+async function _relayReloadFromCloud() {
+  try {
+    const { data } = await _supabase.from('gplan_kv').select('data').eq('key', GPLAN_RELAY_KEY).maybeSingle();
+    if (data && data.data) { Storage.prototype._origSetItem.call(localStorage, GPLAN_RELAY_KEY, JSON.stringify(data.data)); return true; }
+  } catch (_) {}
+  return false;
+}
+// IP 제한 API 호출 — 사무실 밖이면 중계를 거침. 응답은 일반 fetch Response
+async function _ipFetch(url, opts = {}) {
+  if (!_useRelay()) return fetch(url, opts);
+  const send = (r) => fetch(r.url + url, { ...opts, headers: { ...(opts.headers || {}), 'x-gplan-relay': r.token } });
+  let r = _relayInfo(), res = null, err = null;
+  try { res = await send(r); } catch (e) { err = e; }
+  const dead = err || res.status === 530 || res.status === 502 || res.status === 1033 || (res.status === 403 && /relay token/.test(await res.clone().text().catch(() => '')));
+  if (dead) {
+    const before = r.url + r.token;
+    await _relayReloadFromCloud();
+    r = _relayInfo();
+    if (r && r.url + r.token !== before) { try { return await send(r); } catch (e) { err = e; } }
+    throw new Error('사무실 PC 중계 서버에 연결할 수 없습니다.\n사무실 PC가 켜져 있는지 확인하고, 사무실 PC에서 GPLAN(http://localhost:8000)을 한 번 열어 주세요.' + (err ? '\n(' + (err.message || err) + ')' : ''));
+  }
+  return res;
+}
+// 사무실 PC(localhost)에서: 로컬 서버의 중계 주소를 클라우드 설정에 올림 (바뀌었을 때만)
+async function _relayPublish() {
+  if (!_isOfficeLocal() || !_gplanCloudReady) return;
+  try {
+    const info = await (await fetch('/api/relay-info', { cache: 'no-store' })).json();
+    if (!info || !info.url || !info.token) return;
+    const cur = _relayInfo();
+    if (cur && cur.url === info.url && cur.token === info.token) return;
+    localStorage.setItem(GPLAN_RELAY_KEY, JSON.stringify({ url: info.url, token: info.token, ip: info.ip || '', at: new Date().toISOString() }));
+    console.log('[중계] 사무실 PC 중계 주소 등록:', info.url);
+  } catch (_) {}
+}
+if (_isOfficeLocal()) { setTimeout(_relayPublish, 8000); setInterval(_relayPublish, 60000); }
+
 // ── 플레이오토 API 를 "이 PC 의 크롬 확장" 으로 직접 호출 (플레이오토가 등록 IP 만 허용 → Vercel 유동 IP 는 e1403) ──
 // GPLAN 퀵수집 확장 v1.5.0+ 가 설치돼 있으면 서버 프록시 대신 확장 경유. 없으면 기존 프록시로 폴백.
 let _paExtState = { ok: null, at: 0 };
@@ -23199,7 +23246,7 @@ function _paExtCall(path, opts, key, auth) {
 // 확장(이 PC)이 있으면 확장으로(허용 IP 제한 우회), 없으면 서버 프록시로 호출.
 async function _paRawRequest(path, opts) {
   const key = _loadPaKey(), auth = _loadPaAuth();
-  if (await _paExtAvailable()) {
+  if (!_useRelay() && await _paExtAvailable()) {
     const x = await _paExtCall(path, opts, key, auth);
     if (x && x.ok) {
       const okRes = x.status >= 200 && x.status < 300 && !x.error;
@@ -23209,7 +23256,7 @@ async function _paRawRequest(path, opts) {
     const body = JSON.stringify({ error_code: (x && x.ipBlocked) ? 'e1403' : 'ext_error', messages: [(x && x.error) || '확장 호출 실패'] });
     return { ok: false, status: 403, text: async () => body };
   }
-  return fetch('/api/playauto' + (path.startsWith('/') ? path : '/' + path), {
+  return _ipFetch('/api/playauto' + (path.startsWith('/') ? path : '/' + path), {
     method: (opts && opts.method) || 'GET',
     headers: { 'x-pa-key': key, 'x-pa-auth': auth, 'Content-Type': 'application/json; charset=UTF-8', 'Accept': 'application/json' },
     body: opts && opts.body,
@@ -23223,7 +23270,7 @@ async function _paFetch(path, opts = {}, _retry = 0) {
   if (!auth) throw new Error('솔루션 인증키가 등록되지 않았습니다.');
 
   // 확장(이 PC)으로 직접 호출 — 확장이 설치돼 있으면 항상 우선
-  if (await _paExtAvailable()) {
+  if (!_useRelay() && await _paExtAvailable()) {
     const x = await _paExtCall(path, opts, key, auth);
     if (x && x.ok && x.status >= 200 && x.status < 300 && !x.error) return x.data;
     const _ro = String(opts.method || 'GET').toUpperCase() === 'GET' || path === '/orders';
@@ -23248,7 +23295,7 @@ async function _paFetch(path, opts = {}, _retry = 0) {
 
   // 프록시 서버를 통해 CORS 우회 (localhost는 server.py, Netlify는 netlify/functions/playauto.js)
   try {
-    const r = await fetch('/api/playauto' + path, {
+    const r = await _ipFetch('/api/playauto' + path, {
       ...opts,
       headers: { 'x-pa-key': key, 'x-pa-auth': auth, 'Content-Type': 'application/json', 'Accept': 'application/json', ...(opts.headers || {}) },
     });
@@ -23446,7 +23493,7 @@ async function capturePlayautoTranscript() {
     lines.push('────────────────────────────────────────');
     let r, text, json, diag;
     try {
-      r = await fetch('/api/playauto' + t.proxyPath, {
+      r = await _ipFetch('/api/playauto' + t.proxyPath, {
         method: t.method,
         headers: {
           'x-pa-key': key,
