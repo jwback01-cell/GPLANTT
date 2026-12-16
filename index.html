@@ -30481,41 +30481,53 @@ async function _exportReturnDataImpl(mode, btn) {
       // 세트상품이면 구성품 행으로 분해 (발주양식과 동일)
       const comps = _csExpandSet(r.itemName, r.qty, r.sku || r.itemCode);
       if (comps) return comps.map(c => mk(c.qty, c.name));
-      return [mk(Number(r.qty) || 0, String(r.itemName || ''))];
+      // 외부업체 주문(서울리빙)과 동일: 수량 2개 이상이면 상품명 앞에 "[N개]" (이미 붙어 있으면 그대로)
+      const q = Number(r.qty) || 0;
+      const nm = String(r.itemName || '');
+      return [mk(q, q >= 2 && !/^\s*\[\s*\d+\s*개\s*\]/.test(nm) ? `[${q}개]${nm}` : nm)];
     }),
   ];
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(data);
+  // 열 너비 — 외부업체 주문(리빙컴퍼니 발주양식)과 같은 12열 + CS 전용 3열(출고일·처리사항·내용)
   ws['!cols'] = [
-    {wch:10},{wch:14},{wch:12},{wch:14},{wch:8},{wch:42},
-    {wch:6},{wch:42},{wch:8},{wch:10},{wch:16},{wch:24},{wch:8},{wch:14},{wch:36}
+    {wch:12},{wch:16},{wch:14},{wch:16},{wch:10},{wch:50},{wch:6},{wch:40},{wch:10},{wch:10},{wch:16},{wch:30},
+    {wch:8},{wch:14},{wch:36}
   ];
-  // 스타일 — 클레임 export 와 동일(테두리 + 회색 헤더 + 업체명 노랑)
+  // 우편번호는 문자열로 저장해 앞자리 0 보존 (발주양식과 동일)
+  for (let rr = 1; rr < data.length; rr++) {
+    const addr = XLSX.utils.encode_cell({ r: rr, c: 4 });
+    const v = data[rr][4];
+    ws[addr] = { t: 's', v: v == null ? '' : String(v), z: '@' };
+  }
+  // 스타일 — 외부업체 주문(서울리빙 메일 발송) 양식과 동일
+  //   헤더: 굵게·가운데·회색(D9D9D9) / C열(업체명): 굵게·노랑 / 주소·상품명·배송메세지·내용: 왼쪽 정렬, 나머지 가운데
   if (window.XLSX && window.XLSX._jsStyleLoaded) {
-    const thinBorder = {
-      top:    { style: 'thin', color: { rgb: '000000' } },
-      bottom: { style: 'thin', color: { rgb: '000000' } },
-      left:   { style: 'thin', color: { rgb: '000000' } },
-      right:  { style: 'thin', color: { rgb: '000000' } },
-    };
-    const YELLOW = 'FFFF00', GRAY = 'D0CECE';
-    const totalRows = data.length;
-    for (let rr = 0; rr < totalRows; rr++) {
+    const thin = { style: 'thin', color: { rgb: '000000' } };
+    const border = { top: thin, bottom: thin, left: thin, right: thin };
+    const centerAlign = { horizontal: 'center', vertical: 'center', wrapText: true };
+    const leftAlign = { horizontal: 'left', vertical: 'center', wrapText: true };
+    const yellowFill = { patternType: 'solid', fgColor: { rgb: 'FFFF00' }, bgColor: { rgb: 'FFFF00' } };
+    const grayFill = { patternType: 'solid', fgColor: { rgb: 'D9D9D9' }, bgColor: { rgb: 'D9D9D9' } };
+    const leftCols = new Set([5, 7, 11, 14]);
+    for (let rr = 0; rr < data.length; rr++) {
       for (let c = 0; c < 15; c++) {
         const addr = XLSX.utils.encode_cell({ r: rr, c });
         if (!ws[addr]) ws[addr] = { v: '', t: 's' };
-        const isHeader = (rr === 0);
+        const isHeader = rr === 0;
+        const isCompanyCol = c === 2;
+        let fill;
+        if (isHeader) fill = isCompanyCol ? yellowFill : grayFill;
+        else if (isCompanyCol) fill = yellowFill;
         ws[addr].s = {
-          border: thinBorder,
-          alignment: isHeader ? { horizontal: 'center', vertical: 'center', wrapText: true } : { vertical: 'center', wrapText: true },
-          font: isHeader ? { bold: true } : undefined,
-          fill: isHeader ? { patternType: 'solid', fgColor: { rgb: GRAY } } : undefined,
+          font: { bold: isHeader || isCompanyCol },
+          alignment: (!isHeader && leftCols.has(c)) ? leftAlign : centerAlign,
+          border,
+          ...(fill ? { fill } : {}),
         };
       }
     }
-    { const addr = XLSX.utils.encode_cell({ r: 0, c: 2 }); ws[addr].s = { border: thinBorder, alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, font: { bold: true }, fill: { patternType: 'solid', fgColor: { rgb: YELLOW } } }; }
-    for (let rr = 1; rr < totalRows; rr++) { const addr = XLSX.utils.encode_cell({ r: rr, c: 2 }); ws[addr].s = { border: thinBorder, alignment: { horizontal: 'center', vertical: 'center' }, font: { bold: true }, fill: { patternType: 'solid', fgColor: { rgb: YELLOW } } }; }
   }
 
   const sheetName = selectedOnly ? `반품(선택 ${target.length}건)` : '반품데이터';
