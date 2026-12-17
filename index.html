@@ -25799,6 +25799,8 @@ function openEditUploadDataRow(idx) {
   const r = data[idx];
   if (!r) { showAppAlert('찾을 수 없음', '편집할 행을 찾을 수 없습니다.', 'error'); return; }
   _eurEditSig = _uploadRowSig(r);   // 저장 시 인덱스가 어긋나도 이 서명으로 같은 행을 재조회
+  // 열 때의 단가/매출 — 저장 시 사용자가 실제로 바꿨는지 비교 (안 바꿨으면 단가를 다시 계산하지 않음)
+  _eurOrigPrice = { price: Number(r.price) || 0, sales: (Number(r.qty) || 0) * (Number(r.price) || 0) };
 
   const prev = document.getElementById('edit-upload-row-modal');
   if (prev) prev.remove();
@@ -25885,6 +25887,7 @@ function openEditUploadDataRow(idx) {
 }
 
 // 행 수정 모달 — 수량/단가 ↔ 매출(수량×단가) 자동 연동
+let _eurOrigPrice = null;
 function _eurSyncSales(src) {
   const q = parseFloat(document.getElementById('eur-qty')?.value) || 0;
   const p = parseFloat(document.getElementById('eur-price')?.value) || 0;
@@ -25892,7 +25895,7 @@ function _eurSyncSales(src) {
   const pEl = document.getElementById('eur-price');
   if (src === 'sales') {
     const s = parseFloat(sEl?.value) || 0;
-    if (q > 0 && pEl) pEl.value = +(s / q).toFixed(2);   // 매출 입력 → 단가 역산
+    if (q !== 0 && pEl) pEl.value = +(s / q).toFixed(2);   // 매출 입력 → 단가 역산 (반품 음수 수량 포함)
   } else {
     if (sEl) sEl.value = q * p;                          // 수량/단가 입력 → 매출 갱신
   }
@@ -25938,7 +25941,16 @@ function saveEditedUploadDataRow(idx) {
   const priceIn  = n('eur-price');
   const salesIn  = n('eur-sales');    // 매출(수량×단가) — 입력 시 단가 역산 기준
   // 매출이 입력돼 있으면 그 값을 기준으로 단가 결정(매출 = 수량×단가). 없으면 단가 그대로.
-  r.price = (salesIn != null) ? (r.qty > 0 ? salesIn / r.qty : salesIn) : (priceIn == null ? 0 : priceIn);
+  //   단가·매출을 둘 다 그대로 두고 저장하면 단가는 건드리지 않는다
+  //   (반품 행처럼 수량이 음수일 때 매출을 단가로 저장해 단가가 틀어지던 문제, 2026-12-17)
+  {
+    const o = _eurOrigPrice || { price: Number(r.price) || 0, sales: NaN };
+    const priceChanged = priceIn != null && Math.abs(priceIn - o.price) > 0.005;
+    const salesChanged = salesIn != null && Math.abs(salesIn - o.sales) > 0.005;
+    if (priceChanged) r.price = priceIn;
+    else if (salesChanged) r.price = r.qty !== 0 ? Math.round(salesIn / r.qty * 100) / 100 : salesIn;
+    else if (priceIn == null && salesIn == null) r.price = 0;
+  }
   const supply   = n('eur-supply');   r.supply   = supply == null ? 0 : supply;
   const ship     = n('eur-ship');     r.ship     = ship == null ? 0 : ship;
   const shipCost = n('eur-shipCost'); r.shipCost = shipCost == null ? 0 : shipCost;
