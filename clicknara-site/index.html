@@ -1685,7 +1685,7 @@ const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const _supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ── Navigation ──────────────────────────────
-const PAGES = ['login','dashboard','event','clicknara','coupang','refine','process','lotteon','pricecompare'];
+const PAGES = ['login','dashboard','event','clicknara','coupang','refine','process','lotteon','pricecompare','rocketstock'];
 const currentPage = { value: 'login' };
 
 // ───── 롯데온 데이터 가공 (A 롯데온 정산 ↔ B 이카운트 매출이익, 주문번호 매칭) ─────
@@ -3762,6 +3762,258 @@ function _pcRender(q, items, data) {
       a.onclick = (e) => { e.preventDefault(); navigate('pricecompare'); };
     });
   } catch (e) { console.warn('[pricecompare init]', e); }
+})();
+
+// ───── 로켓발주 재고확인 (로켓발주서 ↔ ERP 재고, SKU리스트로 상품코드 매칭) ─────
+let _rsBook = null;     // { name, wb }
+let _rsStock = null;    // { name, byCode: Map(code → {name, qty}), byName: Map }
+let _rsResult = null;   // { sheet, header, rows, out[] }
+let _rsFilter = 'all';
+function _rsEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function _rsCode(v){
+  if (v == null) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(Math.round(v)) : '';
+  return String(v).replace(/\s+/g, '').replace(/\.0+$/, '');
+}
+function _rsKey(s){ return String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase(); }
+function _rsNum(v){ if (typeof v === 'number') return v; const n = Number(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return isNaN(n) ? 0 : n; }
+function _rsAoa(ws){ return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }) || []; }
+// 머리글 행 찾기: 필요한 이름이 모두 들어 있는 첫 행 (앞쪽 10행 안)
+function _rsFindHeader(aoa, names){
+  for (let r = 0; r < Math.min(10, aoa.length); r++) {
+    const row = (aoa[r] || []).map(c => _rsKey(c));
+    const idx = names.map(n => row.indexOf(_rsKey(n)));
+    if (idx.every(i => i >= 0)) return { r, idx };
+  }
+  return null;
+}
+function _rsHtml(){
+  const drop = (id, label, sub, handler) => `
+    <label for="${id}" ondragover="event.preventDefault();this.classList.add('border-brand-blue')" ondragleave="this.classList.remove('border-brand-blue')" ondrop="this.classList.remove('border-brand-blue');event.preventDefault();${handler}(event.dataTransfer.files[0])" class="block cursor-pointer border-2 border-dashed border-brand-border rounded-3xl py-10 text-center hover:border-brand-blue hover:bg-brand-blue-light/10 transition-colors">
+      <div class="flex flex-col items-center gap-2"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="text-brand-gray"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14a2 2 0 0 0 2-2v-4"/></svg><div class="font-bold text-sm">${label}</div><div class="text-xs text-brand-gray">${sub}</div></div>
+      <input id="${id}" type="file" accept=".xlsx,.xls" class="hidden" onchange="${handler}(this.files[0]);this.value=''">
+    </label>`;
+  return `
+      <section class="mt-2 pl-1 md:pl-2">
+        <h1 class="text-[1.8rem] md:text-[2.25rem] font-bold tracking-tight mb-2">로켓발주 재고확인 🚀</h1>
+        <p class="text-brand-gray text-base md:text-[1.1rem]">로켓발주서의 상품을 ERP <strong>재고</strong> 엑셀과 비교해 <strong>재고수량</strong>과 <strong>매칭된 재고 상품명</strong>을 붙입니다. 매칭은 로켓발주서 안의 <strong>SKU리스트</strong> 시트(로켓 상품코드 → ERP 상품코드)를 따릅니다.</p>
+      </section>
+      <section class="bg-white rounded-4xl panel p-6 md:p-8">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div>
+            <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-brand-blue-light shrink-0 text-brand-blue font-black text-sm">1</div><h3 class="font-bold">로켓발주서_확정</h3></div>
+            <p class="text-brand-gray text-xs mb-3">발주 시트(상품번호 · 상품이름 · 확정수량)와 <strong>SKU리스트</strong> 시트가 있는 파일</p>
+            ${drop('rs-fileA', '로켓발주서 선택', '.xlsx / .xls', '_rsLoadBook')}
+            <div id="rs-infoA" class="hidden mt-3 text-xs text-brand-gray"></div>
+            <div id="rs-sheet-wrap" class="hidden mt-3 flex items-center gap-2 text-sm"><span class="font-bold text-xs text-brand-gray">발주 시트</span><select id="rs-sheet" class="px-3 py-1.5 rounded-full border border-brand-border text-sm focus:outline-none focus:border-brand-black"></select></div>
+          </div>
+          <div>
+            <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-green-100 shrink-0 text-green-600 font-black text-sm">2</div><h3 class="font-bold">재고</h3></div>
+            <p class="text-brand-gray text-xs mb-3">ERP 재고현황 export (상품명 · 상품코드 · 수량). 수량은 <strong>첫 번째 '수량' 열(전체창고재고)</strong>을 씁니다.</p>
+            ${drop('rs-fileB', '재고 엑셀 선택', '.xlsx / .xls', '_rsLoadStock')}
+            <div id="rs-infoB" class="hidden mt-3 text-xs text-brand-gray"></div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 mt-5 flex-wrap">
+          <button id="rs-process-btn" onclick="_rsProcess()" class="px-5 py-2.5 rounded-full bg-brand-black text-white text-sm font-bold hover:bg-[#333] disabled:opacity-40" disabled>재고 비교</button>
+          <button id="rs-download-btn" onclick="_rsDownload()" class="px-5 py-2.5 rounded-full border border-brand-border text-sm font-bold hover:bg-brand-bg disabled:opacity-40" disabled>엑셀 다운로드</button>
+          <button onclick="_rsReset()" class="px-4 py-2.5 rounded-full text-sm font-bold text-brand-gray hover:text-brand-black">초기화</button>
+        </div>
+      </section>
+      <section id="rs-summary" class="hidden grid grid-cols-2 md:grid-cols-4 gap-3"></section>
+      <section id="rs-result-wrap" class="hidden bg-white rounded-4xl panel p-4 md:p-6">
+        <div class="flex items-center gap-2 mb-3 flex-wrap">
+          <h3 class="font-bold mr-2">비교 결과</h3>
+          <button class="rs-fbtn px-3 py-1 rounded-full text-xs font-bold" data-f="all" onclick="_rsSetFilter('all')">전체</button>
+          <button class="rs-fbtn px-3 py-1 rounded-full text-xs font-bold" data-f="unmatched" onclick="_rsSetFilter('unmatched')">미매칭</button>
+          <button class="rs-fbtn px-3 py-1 rounded-full text-xs font-bold" data-f="short" onclick="_rsSetFilter('short')">재고부족</button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm border-collapse">
+            <thead><tr class="bg-brand-bg text-xs">
+              <th class="text-left px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">물류센터</th>
+              <th class="text-left px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">상품번호</th>
+              <th class="text-left px-3 py-2 font-bold border-b border-brand-border">상품이름</th>
+              <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">확정수량</th>
+              <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">상품별 확정합계</th>
+              <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">재고수량</th>
+              <th class="text-left px-3 py-2 font-bold border-b border-brand-border">재고 상품명</th>
+              <th class="text-center px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">판정</th>
+            </tr></thead>
+            <tbody id="rs-result-body"></tbody>
+          </table>
+        </div>
+      </section>`;
+}
+function _rsReadFile(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = e => { try { resolve(XLSX.read(e.target.result, { type: 'array' })); } catch (err) { reject(err); } };
+    fr.onerror = () => reject(new Error('파일을 읽지 못했습니다.'));
+    fr.readAsArrayBuffer(file);
+  });
+}
+function _rsOrderSheets(wb){
+  return wb.SheetNames.filter(n => { const aoa = _rsAoa(wb.Sheets[n]); return !!_rsFindHeader(aoa, ['상품번호', '상품이름', '확정수량']); });
+}
+async function _rsLoadBook(file){
+  if (!file) return;
+  const info = document.getElementById('rs-infoA');
+  try {
+    const wb = await _rsReadFile(file);
+    const sheets = _rsOrderSheets(wb);
+    const sku = wb.SheetNames.find(n => _rsFindHeader(_rsAoa(wb.Sheets[n]), ['로켓 상품코드', 'ERP 상품코드']));
+    if (!sheets.length) throw new Error('상품번호 · 상품이름 · 확정수량 머리글이 있는 발주 시트를 찾지 못했습니다.');
+    _rsBook = { name: file.name, wb, sheets, sku };
+    const sel = document.getElementById('rs-sheet');
+    sel.innerHTML = sheets.map(n => `<option value="${_rsEsc(n)}">${_rsEsc(n)}</option>`).join('');
+    document.getElementById('rs-sheet-wrap').classList.remove('hidden');
+    info.innerHTML = `✅ <strong>${_rsEsc(file.name)}</strong> · 발주 시트 ${sheets.length}개` + (sku ? ` · SKU리스트 <strong>${_rsEsc(sku)}</strong>` : ' · <span class="text-brand-pink font-bold">SKU리스트 시트 없음 (상품코드 매칭 불가)</span>');
+  } catch (e) { _rsBook = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
+  info.classList.remove('hidden');
+  _rsUpdateButtons();
+}
+async function _rsLoadStock(file){
+  if (!file) return;
+  const info = document.getElementById('rs-infoB');
+  try {
+    const wb = await _rsReadFile(file);
+    let found = null;
+    for (const n of wb.SheetNames) {
+      const aoa = _rsAoa(wb.Sheets[n]);
+      const h = _rsFindHeader(aoa, ['상품명', '상품코드', '수량']);
+      if (h) { found = { aoa, h }; break; }
+    }
+    if (!found) throw new Error('상품명 · 상품코드 · 수량 머리글을 찾지 못했습니다.');
+    const [iName, iCode, iQty] = found.h.idx;
+    const byCode = new Map(), byName = new Map();
+    found.aoa.slice(found.h.r + 1).forEach(row => {
+      const code = _rsCode(row[iCode]); const name = String(row[iName] || '').trim();
+      if (!code || !name) return;          // '총 계' 같은 합계 행은 상품코드가 없어 제외
+      const it = { name, qty: _rsNum(row[iQty]), code };
+      byCode.set(code, it); byName.set(_rsKey(name), it);
+    });
+    _rsStock = { name: file.name, byCode, byName };
+    info.innerHTML = `✅ <strong>${_rsEsc(file.name)}</strong> · 재고 상품 ${byCode.size}개`;
+  } catch (e) { _rsStock = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
+  info.classList.remove('hidden');
+  _rsUpdateButtons();
+}
+function _rsUpdateButtons(){
+  const p = document.getElementById('rs-process-btn'); if (p) p.disabled = !(_rsBook && _rsStock);
+  const d = document.getElementById('rs-download-btn'); if (d) d.disabled = !_rsResult;
+}
+function _rsProcess(){
+  if (!_rsBook || !_rsStock) return;
+  const wb = _rsBook.wb;
+  const sheet = document.getElementById('rs-sheet').value || _rsBook.sheets[0];
+  // SKU리스트: 로켓 상품코드 → { ERP 상품코드, ERP 상품명 }
+  const skuMap = new Map();
+  if (_rsBook.sku) {
+    const aoa = _rsAoa(wb.Sheets[_rsBook.sku]);
+    const h = _rsFindHeader(aoa, ['로켓 상품코드', 'ERP 상품코드']);
+    const hdr = (aoa[h.r] || []).map(_rsKey);
+    const iErpName = hdr.indexOf(_rsKey('ERP 상품명'));
+    aoa.slice(h.r + 1).forEach(row => {
+      const rc = _rsCode(row[h.idx[0]]); if (!rc) return;
+      skuMap.set(rc, { erp: _rsCode(row[h.idx[1]]), erpName: iErpName >= 0 ? String(row[iErpName] || '').trim() : '' });
+    });
+  }
+  const aoa = _rsAoa(wb.Sheets[sheet]);
+  const h = _rsFindHeader(aoa, ['상품번호', '상품이름', '확정수량']);
+  const header = aoa[h.r];
+  const iCenter = (header || []).map(_rsKey).indexOf(_rsKey('물류센터'));
+  const rows = aoa.slice(h.r + 1).filter(r => _rsCode(r[h.idx[0]]));
+  const out = rows.map(r => {
+    const pc = _rsCode(r[h.idx[0]]);
+    const m = skuMap.get(pc);
+    let hit = null;
+    if (m) hit = _rsStock.byCode.get(m.erp) || (m.erpName ? _rsStock.byName.get(_rsKey(m.erpName)) : null) || null;
+    if (!hit) hit = _rsStock.byCode.get(pc) || null;   // 로켓 상품번호가 ERP 상품코드와 같은 경우
+    return { pc, center: iCenter >= 0 ? r[iCenter] : '', name: String(r[h.idx[1]] || ''), conf: _rsNum(r[h.idx[2]]), hit, inSku: !!m };
+  });
+  // 상품별 확정수량 합계 → 재고보다 많으면 재고부족
+  const total = new Map();
+  out.forEach(o => total.set(o.pc, (total.get(o.pc) || 0) + o.conf));
+  out.forEach(o => { o.total = total.get(o.pc); o.short = !!o.hit && o.total > o.hit.qty; });
+  _rsResult = { sheet, header, headerRow: h.r, rows, out };
+  _rsFilter = 'all';
+  _rsRender();
+  _rsUpdateButtons();
+}
+function _rsSetFilter(f){ _rsFilter = f; _rsRender(); }
+function _rsRender(){
+  if (!_rsResult) return;
+  const out = _rsResult.out;
+  const matched = out.filter(o => o.hit).length;
+  const shortProducts = new Set(out.filter(o => o.short).map(o => o.pc)).size;
+  const card = (label, val, cls) => `<div class="bg-white rounded-3xl panel p-5"><div class="text-xs font-bold text-brand-gray mb-1">${label}</div><div class="text-2xl font-black ${cls || ''}">${val}</div></div>`;
+  const sum = document.getElementById('rs-summary');
+  sum.innerHTML = card(`전체 행 (${_rsEsc(_rsResult.sheet)})`, out.length) + card('매칭', matched, 'text-brand-blue') + card('미매칭', out.length - matched, out.length - matched ? 'text-brand-pink' : '') + card('재고부족 상품', shortProducts, shortProducts ? 'text-orange-500' : '');
+  sum.classList.remove('hidden');
+  document.querySelectorAll('.rs-fbtn').forEach(b => { const on = b.dataset.f === _rsFilter; b.className = 'rs-fbtn px-3 py-1 rounded-full text-xs font-bold ' + (on ? 'bg-brand-black text-white' : 'text-brand-gray hover:text-brand-black'); });
+  const list = out.filter(o => _rsFilter === 'all' || (_rsFilter === 'unmatched' ? !o.hit : o.short));
+  const fmt = n => (Number(n) || 0).toLocaleString('ko-KR');
+  document.getElementById('rs-result-body').innerHTML = list.length ? list.map(o => `
+    <tr class="border-b border-brand-border/60 ${!o.hit ? 'bg-red-50/60' : o.short ? 'bg-orange-50/60' : ''}">
+      <td class="px-3 py-2 whitespace-nowrap">${_rsEsc(o.center)}</td>
+      <td class="px-3 py-2 whitespace-nowrap text-brand-gray">${_rsEsc(o.pc)}</td>
+      <td class="px-3 py-2">${_rsEsc(o.name)}</td>
+      <td class="px-3 py-2 text-right">${fmt(o.conf)}</td>
+      <td class="px-3 py-2 text-right text-brand-gray">${fmt(o.total)}</td>
+      <td class="px-3 py-2 text-right font-bold ${o.hit && o.hit.qty <= 0 ? 'text-brand-pink' : ''}">${o.hit ? fmt(o.hit.qty) : '<span class="text-brand-pink">미매칭</span>'}</td>
+      <td class="px-3 py-2">${o.hit ? _rsEsc(o.hit.name) : `<span class="text-brand-pink font-bold">미매칭</span>${o.inSku ? '' : ' <span class="text-xs text-brand-gray">(SKU리스트에 없음)</span>'}`}</td>
+      <td class="px-3 py-2 text-center whitespace-nowrap">${!o.hit ? '<span class="text-xs font-bold text-brand-pink">미매칭</span>' : o.short ? '<span class="text-xs font-bold text-orange-500">재고부족</span>' : '<span class="text-xs font-bold text-green-600">OK</span>'}</td>
+    </tr>`).join('') : '<tr><td colspan="8" class="px-3 py-10 text-center text-brand-gray">해당하는 행이 없습니다.</td></tr>';
+  document.getElementById('rs-result-wrap').classList.remove('hidden');
+}
+function _rsDownload(){
+  if (!_rsResult) return;
+  const { sheet, header, rows, out } = _rsResult;
+  // 발주 시트의 원래 열을 그대로 두고 맨 끝에 재고수량 · 재고 상품명 · 판정을 붙임
+  let width = 0; [header, ...rows].forEach(r => { for (let i = r.length - 1; i >= 0; i--) { if (String(r[i]).trim() !== '') { width = Math.max(width, i + 1); break; } } });
+  const pad = r => { const a = r.slice(0, width); while (a.length < width) a.push(''); return a; };
+  const aoa = [pad(header).concat(['재고수량', '재고 상품명', '판정'])];
+  rows.forEach((r, i) => { const o = out[i]; aoa.push(pad(r).concat(o.hit ? [o.hit.qty, o.hit.name, o.short ? '재고부족' : ''] : ['미매칭', '미매칭', '미매칭'])); });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = aoa[0].map((h, i) => ({ wch: i >= width ? (i === width + 1 ? 50 : 10) : (String(h).includes('상품이름') ? 50 : 12) }));
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: aoa[0].length - 1 } }) };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, String(sheet).slice(0, 31));
+  const d = new Date();
+  const stamp = String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  XLSX.writeFile(wb, `로켓발주_재고확인_${String(sheet).replace(/[\\/:*?"<>|]/g, '_')}_${stamp}.xlsx`);
+}
+function _rsReset(){
+  _rsBook = null; _rsStock = null; _rsResult = null; _rsFilter = 'all';
+  ['rs-infoA', 'rs-infoB', 'rs-sheet-wrap', 'rs-summary', 'rs-result-wrap'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hidden'); });
+  _rsUpdateButtons();
+}
+// 로켓발주 재고확인 페이지(대시보드 복제) + 사이드바 메뉴 주입 — 가격비교 초기화 뒤에 실행
+(function _initRocketStockPage() {
+  try {
+    const dash = document.getElementById('page-dashboard');
+    if (dash && !document.getElementById('page-rocketstock')) {
+      const pg = dash.cloneNode(true);
+      pg.id = 'page-rocketstock';
+      pg.classList.remove('active');
+      pg.querySelectorAll('[id]').forEach(el => { if (el.id && el.id !== 'page-rocketstock') el.id = el.id + '-rs'; });
+      const main = pg.querySelector('main');
+      if (main) main.innerHTML = _rsHtml();
+      dash.parentNode.appendChild(pg);
+    }
+    document.querySelectorAll('.sidebar nav').forEach(nav => {
+      if (nav.querySelector('[data-page="rocketstock"]')) return;
+      const anchor = nav.querySelector('[data-page="pricecompare"]') || nav.querySelector('[data-page="lotteon"]') || nav.querySelector('[data-page="dashboard"]');
+      if (!anchor) return;
+      const a = document.createElement('a');
+      a.href = '#'; a.setAttribute('data-page', 'rocketstock');
+      a.className = anchor.className;
+      a.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>로켓발주 재고확인';
+      anchor.insertAdjacentElement('afterend', a);
+      a.onclick = (e) => { e.preventDefault(); navigate('rocketstock'); };
+    });
+  } catch (e) { console.warn('[rocketstock init]', e); }
 })();
 
 // 행사 계산기 — Ctrl+Z 되돌리기 / Ctrl+Y(또는 Ctrl+Shift+Z) 다시실행
