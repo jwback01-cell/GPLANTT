@@ -24986,11 +24986,23 @@ function convertPaClaimsToReturns() {
           const code = String(_claimGet(o, 'sku') || '').trim();
           const orig = _findOrig(rcv, code);
           const qty = Math.abs(Number(_claimGet(o, 'qty')) || 1);
-          const price = Number(_claimGet(o, 'price')) || 0;
-          const supply = Number(_claimGet(o, 'supply')) || 0;
-          const cost = Number(_claimGet(o, 'cost')) || 0;
-          const shipCost = Number(_claimGet(o, 'shipCost')) || 0;
-          const origMargin = supply - cost - shipCost;
+          let price = Number(_claimGet(o, 'price')) || 0;
+          let supply = Number(_claimGet(o, 'supply')) || 0;
+          let cost = Number(_claimGet(o, 'cost')) || 0;
+          let shipCost = Number(_claimGet(o, 'shipCost')) || 0;
+          let origMargin = supply - cost - shipCost;
+          // 원래 판매 행이 있으면 그 금액(라인 합계)을 그대로 사용 — 플레이오토 원가는 1개 단가라
+          //   수량 2개 이상이면 원가가 덜 차감돼 마진이 크게 틀어지던 문제 (2026-12-17, 김치통 2개 반품 -44,066 → -11,766)
+          if (orig && Math.abs(Number(orig.qty)) > 0) {
+            const k = qty / Math.abs(Number(orig.qty));
+            const _r = v => Math.round((Number(v) || 0) * k);
+            price = _r(orig.price); supply = _r(orig.supply);
+            if (orig.cost != null && orig.cost !== '') cost = _r(orig.cost);
+            if (Number(orig.shipCost) > 0) shipCost = Number(orig.shipCost);
+            origMargin = (orig.profit != null && orig.profit !== '')
+              ? _r(orig.profit)
+              : supply + _r(orig.ship) - cost - shipCost;
+          }
           const neg = isReturn;   // 반품만 음수. 교환은 0, 그 외(클레임)도 음수 처리하지 않음
           const baseSite = String((orig && orig.site) || o.shop_name || o.shop_id || o.shop || '').trim();
           const retKey = newRows[i] && newRows[i]._key;
@@ -25895,6 +25907,7 @@ function saveEditedUploadDataRow(idx) {
     if (found >= 0) { r = data[found]; }
   }
   if (!r) { showAppAlert('찾을 수 없음', '저장할 행을 찾을 수 없습니다. (다시 시도해 주세요)', 'error'); return; }
+  const _before = { supply: Number(r.supply) || 0, ship: Number(r.ship) || 0, cost: r.cost, shipCost: Number(r.shipCost) || 0, profit: r.profit };
 
   const v = (id) => (document.getElementById(id)?.value ?? '').trim();
   const n = (id) => {
@@ -25949,8 +25962,14 @@ function saveEditedUploadDataRow(idx) {
     }
   }
   // 마진 재계산: supply + ship − cost − shipCost (cost null 이면 profit 도 null). 교환은 마진 0.
+  // 반품 행은 '원래 마진의 반대부호'(구매자귀책은 택배비용을 양수로 두고 우리가 부담)라 위 공식이 맞지 않음
+  //   → 기존 마진에 바꾼 만큼만 더한다 (예: 원가 -32,300 → -64,600 이면 마진 +32,300)
+  const _isReturnRow = !_isExchangeRow && (r._isReturn || r.template === 'manual-return');
   r.profit = _isExchangeRow ? 0
     : (cost == null) ? null
+    : (_isReturnRow && _before.profit != null && _before.profit !== '' && _before.cost != null && _before.cost !== '')
+      ? Number(_before.profit) + ((Number(r.supply) || 0) - _before.supply) + ((Number(r.ship) || 0) - _before.ship)
+        - (Number(r.cost) - Number(_before.cost)) - ((Number(r.shipCost) || 0) - _before.shipCost)
     : (Number(r.supply) || 0) + (Number(r.ship) || 0) - Number(r.cost) - (Number(r.shipCost) || 0);
 
   _saveUploadData(data);
