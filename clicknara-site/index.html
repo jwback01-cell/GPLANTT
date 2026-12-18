@@ -4063,7 +4063,7 @@ function _sbHtml(){
             <p class="text-brand-gray text-xs mb-3">CJ 출고현황 (품목코드 · 품목명 · 출고수량 · 출고일자). 월별 파일 <strong>여러 개를 한 번에</strong> 올려도 됩니다.</p>
             ${drop('sb-fileA', '출고현황 선택', '.xlsx / .xls · 여러 개 가능', '_sbLoadActual', true)}
             <div id="sb-infoA" class="hidden mt-3 text-xs text-brand-gray"></div>
-            <div id="sb-prod-wrap" class="hidden mt-3 flex items-center gap-2 text-sm"><span class="font-bold text-xs text-brand-gray shrink-0">품목</span><select id="sb-prod" class="w-full px-3 py-1.5 rounded-full border border-brand-border text-sm focus:outline-none focus:border-brand-black"></select></div>
+            <div id="sb-prod-wrap" class="hidden mt-3 flex items-center gap-2 text-sm"><span class="font-bold text-xs text-brand-gray shrink-0">품목</span><select id="sb-prod" class="w-full min-w-0 px-3 py-1.5 rounded-full border border-brand-border text-sm focus:outline-none focus:border-brand-black"></select><select id="sb-prod-sort" onchange="_sbFillProducts()" class="shrink-0 px-3 py-1.5 rounded-full border border-brand-border text-xs focus:outline-none focus:border-brand-black"><option value="code-asc">품목코드 A→Z</option><option value="code-desc">품목코드 Z→A</option><option value="qty-desc">출고수량 많은 순</option></select></div>
           </div>
           <div>
             <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-green-100 shrink-0 text-green-600 font-black text-sm">2</div><h3 class="font-bold">장부</h3></div>
@@ -4127,16 +4127,24 @@ async function _sbLoadActual(files){
     _sbActual = { files: names, rows };
     const prods = new Map();
     rows.forEach(r => { const p = prods.get(r.code) || { name: r.name, qty: 0 }; p.qty += r.qty; prods.set(r.code, p); });
-    const sel = document.getElementById('sb-prod');
-    const prev = sel.value;
-    sel.innerHTML = [...prods.entries()].sort((a, b) => b[1].qty - a[1].qty).map(([c, p]) => `<option value="${_rsEsc(c)}">${_rsEsc(c)} · ${_rsEsc(p.name.slice(0, 40))} (${p.qty.toLocaleString('ko-KR')}개)</option>`).join('');
-    if (prev && prods.has(prev)) sel.value = prev;
+    _sbActual.prods = prods;
+    _sbFillProducts();
     document.getElementById('sb-prod-wrap').classList.remove('hidden');
     const ds = rows.map(r => r.date).sort();
     info.innerHTML = `✅ 파일 ${names.length}개 · 출고 ${rows.length.toLocaleString('ko-KR')}행 · 품목 ${prods.size}개 · 출고일 ${ds[0]} ~ ${ds[ds.length - 1]}`;
   } catch (e) { _sbActual = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
   info.classList.remove('hidden');
   _sbUpdateButtons();
+}
+// 품목 드롭다운 채우기 (정렬: 품목코드 A→Z 기본 · Z→A · 출고수량 많은 순)
+function _sbFillProducts(){
+  if (!_sbActual || !_sbActual.prods) return;
+  const sel = document.getElementById('sb-prod'); const prev = sel.value;
+  const mode = (document.getElementById('sb-prod-sort') || {}).value || 'code-asc';
+  const cmp = (a, b) => a[0].localeCompare(b[0], 'ko', { numeric: true });
+  const list = [..._sbActual.prods.entries()].sort(mode === 'qty-desc' ? (a, b) => b[1].qty - a[1].qty || cmp(a, b) : mode === 'code-desc' ? (a, b) => cmp(b, a) : cmp);
+  sel.innerHTML = list.map(([c, p]) => `<option value="${_rsEsc(c)}">${_rsEsc(c)} · ${_rsEsc(p.name.slice(0, 40))} (${p.qty.toLocaleString('ko-KR')}개)</option>`).join('');
+  if (prev && _sbActual.prods.has(prev)) sel.value = prev;
 }
 async function _sbLoadLedger(files){
   const file = (files || [])[0]; if (!file) return;
