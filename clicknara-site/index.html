@@ -1685,7 +1685,7 @@ const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const _supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ── Navigation ──────────────────────────────
-const PAGES = ['login','dashboard','event','clicknara','coupang','refine','process','lotteon','pricecompare','rocketstock'];
+const PAGES = ['login','dashboard','event','clicknara','coupang','refine','process','lotteon','pricecompare','rocketstock','stockledger'];
 const currentPage = { value: 'login' };
 
 // ───── 롯데온 데이터 가공 (A 롯데온 정산 ↔ B 이카운트 매출이익, 주문번호 매칭) ─────
@@ -4014,6 +4014,318 @@ function _rsReset(){
       a.onclick = (e) => { e.preventDefault(); navigate('rocketstock'); };
     });
   } catch (e) { console.warn('[rocketstock init]', e); }
+})();
+
+// ───── 수불 비교 (CJ 실제출고현황 ↔ 장부, 장부일자 = 출고일 다음 영업일) ─────
+const _SB_HOLIDAYS_DEFAULT = [
+  '# 공휴일 (한 줄에 하나, YYYY-MM-DD). 회사 휴무일도 넣으면 다음 영업일 계산에 반영됩니다.',
+  '2025-08-15','2025-10-03','2025-10-06','2025-10-07','2025-10-08','2025-10-09','2025-12-25',
+  '2026-01-01','2026-02-16','2026-02-17','2026-02-18','2026-03-02','2026-05-01','2026-05-05','2026-05-25',
+  '2026-06-03','2026-08-17','2026-09-24','2026-09-25','2026-10-05','2026-10-09','2026-12-25',
+  '# 2027년 (대체공휴일 포함 예상치 — 정부 발표 후 확인하세요)',
+  '2027-01-01','2027-02-08','2027-02-09','2027-03-01','2027-05-05','2027-05-13','2027-08-16',
+  '2027-09-14','2027-09-15','2027-09-16','2027-10-04','2027-10-11','2027-12-27'
+].join('\n');
+let _sbActual = null;   // { files[], rows[] : {code,name,qty,date,time,order,waybill,status} }
+let _sbLedger = null;   // { name, rows[] : {date,type,inQ,outQ,stock,note} }
+let _sbResult = null;
+let _sbFilter = 'diff';
+function _sbDate(v){
+  if (v == null || v === '') return '';
+  if (v instanceof Date) return isNaN(v) ? '' : `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,'0')}-${String(v.getDate()).padStart(2,'0')}`;
+  if (typeof v === 'number') { const p = XLSX.SSF.parse_date_code(v); return p ? `${p.y}-${String(p.m).padStart(2,'0')}-${String(p.d).padStart(2,'0')}` : ''; }
+  const m = String(v).trim().match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/) || String(v).trim().match(/^(\d{4})(\d{2})(\d{2})$/);
+  return m ? `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}` : '';
+}
+function _sbAddDays(s, n){ const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return _sbDate(d); }
+function _sbDow(s){ return '일월화수목금토'[new Date(s + 'T00:00:00').getDay()]; }
+function _sbHolidays(){
+  const t = (document.getElementById('sb-holidays') || {}).value || _SB_HOLIDAYS_DEFAULT;
+  return new Set(t.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(_sbDate).filter(Boolean));
+}
+function _sbNextBiz(s, hol){ let n = _sbAddDays(s, 1); for (;;) { const w = new Date(n + 'T00:00:00').getDay(); if (w === 0 || w === 6 || hol.has(n)) n = _sbAddDays(n, 1); else return n; } }
+function _sbHtml(){
+  const drop = (id, label, sub, handler, multi) => `
+    <label for="${id}" ondragover="event.preventDefault();this.classList.add('border-brand-blue')" ondragleave="this.classList.remove('border-brand-blue')" ondrop="this.classList.remove('border-brand-blue');event.preventDefault();${handler}(event.dataTransfer.files)" class="block cursor-pointer border-2 border-dashed border-brand-border rounded-3xl py-10 text-center hover:border-brand-blue hover:bg-brand-blue-light/10 transition-colors">
+      <div class="flex flex-col items-center gap-2"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="text-brand-gray"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14a2 2 0 0 0 2-2v-4"/></svg><div class="font-bold text-sm">${label}</div><div class="text-xs text-brand-gray">${sub}</div></div>
+      <input id="${id}" type="file" accept=".xlsx,.xls" ${multi ? 'multiple' : ''} class="hidden" onchange="${handler}(this.files);this.value=''">
+    </label>`;
+  const th = (t, al) => `<th class="text-${al || 'left'} px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">${t}</th>`;
+  return `
+      <section class="mt-2 pl-1 md:pl-2">
+        <h1 class="text-[1.8rem] md:text-[2.25rem] font-bold tracking-tight mb-2">수불 비교 📦</h1>
+        <p class="text-brand-gray text-base md:text-[1.1rem]">CJ <strong>실제출고현황</strong>과 <strong>장부</strong>의 출고 수량을 날짜별로 맞춰 봅니다. 장부일자는 <strong>출고일의 다음 영업일</strong>(월→화, 금·토·일→월, 공휴일은 그다음 날)로 계산합니다.</p>
+      </section>
+      <section class="bg-white rounded-4xl panel p-6 md:p-8">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div>
+            <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-brand-blue-light shrink-0 text-brand-blue font-black text-sm">1</div><h3 class="font-bold">실제출고현황</h3></div>
+            <p class="text-brand-gray text-xs mb-3">CJ 출고현황 (품목코드 · 품목명 · 출고수량 · 출고일자). 월별 파일 <strong>여러 개를 한 번에</strong> 올려도 됩니다.</p>
+            ${drop('sb-fileA', '출고현황 선택', '.xlsx / .xls · 여러 개 가능', '_sbLoadActual', true)}
+            <div id="sb-infoA" class="hidden mt-3 text-xs text-brand-gray"></div>
+            <div id="sb-prod-wrap" class="hidden mt-3 flex items-center gap-2 text-sm"><span class="font-bold text-xs text-brand-gray shrink-0">품목</span><select id="sb-prod" class="w-full px-3 py-1.5 rounded-full border border-brand-border text-sm focus:outline-none focus:border-brand-black"></select></div>
+          </div>
+          <div>
+            <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-green-100 shrink-0 text-green-600 font-black text-sm">2</div><h3 class="font-bold">장부</h3></div>
+            <p class="text-brand-gray text-xs mb-3">위에서 고른 품목의 수불장부 (수불일자 · 수불구분 · 입고 · 출고 · 누적재고 · 비고)</p>
+            ${drop('sb-fileB', '장부 엑셀 선택', '.xlsx / .xls', '_sbLoadLedger', false)}
+            <div id="sb-infoB" class="hidden mt-3 text-xs text-brand-gray"></div>
+          </div>
+        </div>
+        <details class="mt-5">
+          <summary class="cursor-pointer text-sm font-bold text-brand-gray">공휴일 · 휴무일 목록 (다음 영업일 계산용, 수정 가능)</summary>
+          <textarea id="sb-holidays" rows="8" class="mt-2 w-full px-3 py-2 rounded-2xl border border-brand-border text-xs font-mono focus:outline-none focus:border-brand-black"></textarea>
+        </details>
+        <div class="flex items-center gap-2 mt-5 flex-wrap">
+          <button id="sb-process-btn" onclick="_sbProcess()" class="px-5 py-2.5 rounded-full bg-brand-black text-white text-sm font-bold hover:bg-[#333] disabled:opacity-40" disabled>수불 비교</button>
+          <button id="sb-download-btn" onclick="_sbDownload()" class="px-5 py-2.5 rounded-full border border-brand-border text-sm font-bold hover:bg-brand-bg disabled:opacity-40" disabled>엑셀 다운로드</button>
+          <button onclick="_sbReset()" class="px-4 py-2.5 rounded-full text-sm font-bold text-brand-gray hover:text-brand-black">초기화</button>
+        </div>
+      </section>
+      <section id="sb-summary" class="hidden grid grid-cols-2 md:grid-cols-4 gap-3"></section>
+      <section id="sb-findings" class="hidden bg-white rounded-4xl panel p-6 md:p-8"></section>
+      <section id="sb-result-wrap" class="hidden bg-white rounded-4xl panel p-4 md:p-6">
+        <div class="flex items-center gap-2 mb-3 flex-wrap">
+          <h3 class="font-bold mr-2">일자별 비교</h3>
+          <button class="sb-fbtn px-3 py-1 rounded-full text-xs font-bold" data-f="diff" onclick="_sbSetFilter('diff')">차이 있는 날</button>
+          <button class="sb-fbtn px-3 py-1 rounded-full text-xs font-bold" data-f="all" onclick="_sbSetFilter('all')">전체</button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm border-collapse">
+            <thead><tr class="bg-brand-bg text-xs">${th('장부일자')}${th('요일','center')}${th('장부 출고','right')}${th('실제 출고','right')}${th('차이','right')}${th('누적 차이','right')}${th('실제 출고일(수량)')}${th('장부 비고')}${th('판정')}</tr></thead>
+            <tbody id="sb-result-body"></tbody>
+          </table>
+        </div>
+      </section>`;
+}
+async function _sbLoadActual(files){
+  files = Array.from(files || []); if (!files.length) return;
+  const info = document.getElementById('sb-infoA');
+  try {
+    const rows = [], names = [];
+    for (const f of files) {
+      const wb = await _rsReadFile(f);
+      let got = 0;
+      for (const n of wb.SheetNames) {
+        const aoa = _rsAoa(wb.Sheets[n]);
+        const h = _rsFindHeader(aoa, ['품목코드', '품목명', '출고수량', '출고일자']);
+        if (!h) continue;
+        const hdr = aoa[h.r].map(_rsKey);
+        const col = k => hdr.indexOf(_rsKey(k));
+        const [iT, iO, iW, iS] = ['출고시간', '주문번호', '운송장번호', '주문상태명'].map(col);
+        aoa.slice(h.r + 1).forEach(r => {
+          const code = String(r[h.idx[0]] || '').trim(); const date = _sbDate(r[h.idx[3]]);
+          if (!code || !date) return;
+          rows.push({ code, name: String(r[h.idx[1]] || '').trim(), qty: _rsNum(r[h.idx[2]]), date,
+            time: iT >= 0 ? String(r[iT] || '') : '', order: iO >= 0 ? _rsCode(r[iO]) : '', waybill: iW >= 0 ? _rsCode(r[iW]) : '', status: iS >= 0 ? String(r[iS] || '') : '' });
+          got++;
+        });
+      }
+      if (got) names.push(f.name);
+    }
+    if (!rows.length) throw new Error('품목코드 · 품목명 · 출고수량 · 출고일자 머리글을 찾지 못했습니다.');
+    _sbActual = { files: names, rows };
+    const prods = new Map();
+    rows.forEach(r => { const p = prods.get(r.code) || { name: r.name, qty: 0 }; p.qty += r.qty; prods.set(r.code, p); });
+    const sel = document.getElementById('sb-prod');
+    const prev = sel.value;
+    sel.innerHTML = [...prods.entries()].sort((a, b) => b[1].qty - a[1].qty).map(([c, p]) => `<option value="${_rsEsc(c)}">${_rsEsc(c)} · ${_rsEsc(p.name.slice(0, 40))} (${p.qty.toLocaleString('ko-KR')}개)</option>`).join('');
+    if (prev && prods.has(prev)) sel.value = prev;
+    document.getElementById('sb-prod-wrap').classList.remove('hidden');
+    const ds = rows.map(r => r.date).sort();
+    info.innerHTML = `✅ 파일 ${names.length}개 · 출고 ${rows.length.toLocaleString('ko-KR')}행 · 품목 ${prods.size}개 · 출고일 ${ds[0]} ~ ${ds[ds.length - 1]}`;
+  } catch (e) { _sbActual = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
+  info.classList.remove('hidden');
+  _sbUpdateButtons();
+}
+async function _sbLoadLedger(files){
+  const file = (files || [])[0]; if (!file) return;
+  const info = document.getElementById('sb-infoB');
+  try {
+    const wb = await _rsReadFile(file);
+    let rows = null;
+    for (const n of wb.SheetNames) {
+      const aoa = _rsAoa(wb.Sheets[n]);
+      const h = _rsFindHeader(aoa, ['수불일자', '출고']);
+      if (!h) continue;
+      const hdr = aoa[h.r].map(_rsKey); const col = k => hdr.indexOf(_rsKey(k));
+      const [iType, iIn, iStock, iNote] = ['수불구분', '입고', '누적재고', '비고'].map(col);
+      rows = aoa.slice(h.r + 1).map(r => ({ date: _sbDate(r[h.idx[0]]), type: iType >= 0 ? String(r[iType] || '') : '',
+        inQ: iIn >= 0 ? _rsNum(r[iIn]) : 0, outQ: _rsNum(r[h.idx[1]]), stock: iStock >= 0 && r[iStock] !== '' ? _rsNum(r[iStock]) : null, note: iNote >= 0 ? String(r[iNote] || '') : '' })).filter(r => r.date);
+      break;
+    }
+    if (!rows || !rows.length) throw new Error('수불일자 · 출고 머리글을 찾지 못했습니다.');
+    _sbLedger = { name: file.name, rows };
+    const ds = rows.map(r => r.date).sort();
+    info.innerHTML = `✅ <strong>${_rsEsc(file.name)}</strong> · ${rows.length}행 · ${ds[0]} ~ ${ds[ds.length - 1]} · 입고 ${rows.reduce((s, r) => s + r.inQ, 0)} / 출고 ${rows.reduce((s, r) => s + r.outQ, 0)}`;
+  } catch (e) { _sbLedger = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
+  info.classList.remove('hidden');
+  _sbUpdateButtons();
+}
+function _sbUpdateButtons(){
+  const p = document.getElementById('sb-process-btn'); if (p) p.disabled = !(_sbActual && _sbLedger);
+  const d = document.getElementById('sb-download-btn'); if (d) d.disabled = !_sbResult;
+}
+// 핵심 계산 (DOM 없이도 동작 — 테스트용으로 분리)
+function _sbCompute(actualRows, ledgerRows, code, hol){
+  const act = actualRows.filter(r => r.code === code && !/취소/.test(r.status));
+  const cancelled = actualRows.filter(r => r.code === code && /취소/.test(r.status)).length;
+  act.forEach(r => { r.bookDate = _sbNextBiz(r.date, hol); });
+  const ships = act.map(r => r.date).sort();
+  if (!ships.length) return null;
+  const start = _sbNextBiz(ships[0], hol);
+  // 끝: 마지막 출고의 장부일자. 장부가 며칠 늦게 잡은 것까지 보려고 그 뒤 7일 안의 장부 출고도 포함
+  let end = _sbNextBiz(ships[ships.length - 1], hol);
+  const lim = _sbAddDays(end, 7);
+  ledgerRows.forEach(r => { if (r.outQ && r.date > end && r.date <= lim) end = r.date; });
+  const exp = new Map(), shipBy = new Map();
+  act.forEach(r => { exp.set(r.bookDate, (exp.get(r.bookDate) || 0) + r.qty); const m = shipBy.get(r.bookDate) || new Map(); m.set(r.date, (m.get(r.date) || 0) + r.qty); shipBy.set(r.bookDate, m); });
+  const led = new Map(), notes = new Map();
+  ledgerRows.forEach(r => { if (!r.outQ) return; led.set(r.date, (led.get(r.date) || 0) + r.outQ); if (r.note) { const s = notes.get(r.date) || new Set(); s.add(r.note); notes.set(r.date, s); } });
+  const dates = [...new Set([...exp.keys(), ...led.keys()])].filter(d => d >= start && d <= end).sort();
+  let cum = 0;
+  const days = dates.map(d => {
+    const l = led.get(d) || 0, e = exp.get(d) || 0; cum += l - e;
+    const sm = shipBy.get(d);
+    return { date: d, dow: _sbDow(d), led: l, act: e, diff: l - e, cum, rem: l - e, pairs: [],
+      ships: sm ? [...sm.entries()].sort().map(([s, q]) => `${s.slice(5)}(${_sbDow(s)})×${q}`).join(', ') : '',
+      note: notes.has(d) ? [...notes.get(d)].join(', ') : '' };
+  });
+  // 날짜 차이 짝짓기: 반대 부호 차이를 7일 안에서 가까운 것부터 상쇄
+  const dn = s => new Date(s + 'T00:00:00').getTime() / 864e5;
+  const diffs = days.filter(x => x.diff);
+  diffs.forEach(x => {
+    if (!x.rem) return;
+    diffs.filter(y => y !== x && y.rem && Math.sign(y.rem) !== Math.sign(x.rem) && Math.abs(dn(y.date) - dn(x.date)) <= 7)
+      .sort((a, b) => Math.abs(dn(a.date) - dn(x.date)) - Math.abs(dn(b.date) - dn(x.date)))
+      .forEach(y => { if (!x.rem) return; const q = Math.min(Math.abs(x.rem), Math.abs(y.rem)); x.rem -= Math.sign(x.rem) * q; y.rem -= Math.sign(y.rem) * q; x.pairs.push(y.date); y.pairs.push(x.date); });
+  });
+  days.forEach(x => {
+    x.kind = !x.diff ? 'ok' : x.rem > 0 ? 'extra' : x.rem < 0 ? 'missing' : 'shift';
+    x.verdict = x.kind === 'ok' ? '일치' : x.kind === 'shift' ? `날짜 차이 (${x.pairs.map(p => p.slice(5)).join(', ')}와 상쇄)`
+      : x.kind === 'extra' ? `장부에만 ${x.rem}개 — 중복/오입력 의심` : `장부 누락 ${-x.rem}개 의심`;
+  });
+  const sumL = days.reduce((s, x) => s + x.led, 0), sumA = days.reduce((s, x) => s + x.act, 0);
+  const before = ledgerRows.filter(r => r.date < start), after = ledgerRows.filter(r => r.date > end);
+  const negStock = ledgerRows.filter(r => r.stock != null && r.stock < 0);
+  const lastStock = [...ledgerRows].reverse().find(r => r.stock != null);
+  return { code, name: act[0].name, act, cancelled, start, end, days, sumL, sumA,
+    extra: days.filter(x => x.kind === 'extra'), missing: days.filter(x => x.kind === 'missing'), shift: days.filter(x => x.kind === 'shift'),
+    before: { n: before.length, inQ: before.reduce((s, r) => s + r.inQ, 0), outQ: before.reduce((s, r) => s + r.outQ, 0), from: before.length ? before[0].date : '' },
+    after: { n: after.filter(r => r.outQ).length, outQ: after.reduce((s, r) => s + r.outQ, 0) },
+    negStock: { n: negStock.length, min: negStock.length ? Math.min(...negStock.map(r => r.stock)) : 0, first: negStock.length ? negStock[0].date : '' },
+    lastStock: lastStock ? lastStock.stock : null, lastDate: lastStock ? lastStock.date : '' };
+}
+function _sbProcess(){
+  if (!_sbActual || !_sbLedger) return;
+  const code = document.getElementById('sb-prod').value;
+  const res = _sbCompute(_sbActual.rows, _sbLedger.rows, code, _sbHolidays());
+  if (!res) { alert('이 품목의 출고 내역이 없습니다.'); return; }
+  _sbResult = res; _sbFilter = 'diff';
+  _sbRender(); _sbUpdateButtons();
+}
+function _sbSetFilter(f){ _sbFilter = f; _sbRender(); }
+function _sbRender(){
+  const r = _sbResult; if (!r) return;
+  const fmt = n => (Number(n) || 0).toLocaleString('ko-KR');
+  const sgn = n => (n > 0 ? '+' : '') + fmt(n);
+  const card = (label, val, cls, sub) => `<div class="bg-white rounded-3xl panel p-5"><div class="text-xs font-bold text-brand-gray mb-1">${label}</div><div class="text-2xl font-black ${cls || ''}">${val}</div>${sub ? `<div class="text-xs text-brand-gray mt-1">${sub}</div>` : ''}</div>`;
+  const diff = r.sumL - r.sumA;
+  const sum = document.getElementById('sb-summary');
+  sum.innerHTML = card('장부 출고', fmt(r.sumL), '', `${r.start} ~ ${r.end}`) + card('실제 출고', fmt(r.sumA), 'text-brand-blue', `${r.act.length}건`) +
+    card('차이 (장부 − 실제)', sgn(diff), diff ? 'text-brand-pink' : 'text-green-600') + card('날짜만 다른 날', `${r.shift.length}일`, '', '합계에는 영향 없음');
+  sum.classList.remove('hidden');
+  const li = (x, cls) => `<li class="py-1"><strong class="${cls}">${x.date}(${x.dow})</strong> — 장부 ${fmt(x.led)} / 실제 ${fmt(x.act)} → ${_rsEsc(x.verdict)}${x.note ? ` <span class="text-brand-gray">· 비고: ${_rsEsc(x.note)}</span>` : ''}${x.ships ? ` <span class="text-brand-gray">· 실제 출고 ${_rsEsc(x.ships)}</span>` : ''}</li>`;
+  const checks = [];
+  if (r.before.n) checks.push(`비교 기간 이전 장부(${r.before.from} ~ ${_sbAddDays(r.start, -1)}): 입고 ${fmt(r.before.inQ)}, 출고 ${fmt(r.before.outQ)} — 실제출고현황 파일에 그 기간이 없어 비교하지 못했어요.`);
+  if (r.after.n) checks.push(`비교 기간 이후 장부 출고 ${fmt(r.after.outQ)}개 — 실제출고현황 파일이 ${_sbAddDays(r.end, 0)} 장부분까지만 있어요.`);
+  checks.push('입고는 비교하지 않았어요 (출고현황에는 출고만 있어요). CJ 입고 내역과 따로 맞춰 보세요.');
+  if (r.negStock.n) checks.push(`장부 누적재고가 마이너스인 행 ${r.negStock.n}개 (처음 ${r.negStock.first}, 최저 ${fmt(r.negStock.min)}) — 입고가 늦게/적게 잡혔을 수 있어요.`);
+  if (r.lastStock != null) checks.push(`장부 마지막 재고 ${fmt(r.lastStock)} (${r.lastDate})` + (diff ? ` → 차이 ${sgn(diff)}를 바로잡으면 ${fmt(r.lastStock + diff)}. CJ 현재고와 비교해 보세요.` : ' — CJ 현재고와 비교해 보세요.'));
+  if (r.cancelled) checks.push(`주문상태가 '취소'인 출고 ${r.cancelled}건은 제외했어요.`);
+  checks.push('반품(회수 입고)은 출고현황에 나오지 않아요.');
+  const f = document.getElementById('sb-findings');
+  f.innerHTML = `<h3 class="font-bold mb-3">${_rsEsc(r.code)} · ${_rsEsc(r.name)}</h3>` +
+    (r.extra.length || r.missing.length ? `<div class="mb-4"><div class="text-sm font-bold text-brand-pink mb-1">합계 차이 원인</div><ul class="text-sm">${r.extra.map(x => li(x, 'text-brand-pink')).join('')}${r.missing.map(x => li(x, 'text-orange-500')).join('')}</ul></div>` : `<div class="mb-4 text-sm font-bold text-green-600">합계 차이를 만드는 날은 없어요.</div>`) +
+    (r.shift.length ? `<div class="mb-4"><div class="text-sm font-bold text-brand-blue mb-1">수량은 맞고 날짜만 다른 날</div><ul class="text-sm">${r.shift.map(x => li(x, 'text-brand-blue')).join('')}</ul></div>` : '') +
+    `<div><div class="text-sm font-bold text-brand-gray mb-1">추가로 확인할 것</div><ul class="text-sm list-disc pl-5 text-brand-gray">${checks.map(c => `<li class="py-0.5">${_rsEsc(c)}</li>`).join('')}</ul></div>`;
+  f.classList.remove('hidden');
+  document.querySelectorAll('.sb-fbtn').forEach(b => { const on = b.dataset.f === _sbFilter; b.className = 'sb-fbtn px-3 py-1 rounded-full text-xs font-bold ' + (on ? 'bg-brand-black text-white' : 'text-brand-gray hover:text-brand-black'); });
+  const list = r.days.filter(x => _sbFilter === 'all' || x.diff);
+  const rowCls = { extra: 'bg-red-50/70', missing: 'bg-orange-50/70', shift: 'bg-blue-50/60', ok: '' };
+  const vCls = { extra: 'text-brand-pink', missing: 'text-orange-500', shift: 'text-brand-blue', ok: 'text-green-600' };
+  document.getElementById('sb-result-body').innerHTML = list.length ? list.map(x => `
+    <tr class="border-b border-brand-border/60 ${rowCls[x.kind]}">
+      <td class="px-3 py-2 whitespace-nowrap">${x.date}</td><td class="px-3 py-2 text-center">${x.dow}</td>
+      <td class="px-3 py-2 text-right">${fmt(x.led)}</td><td class="px-3 py-2 text-right">${fmt(x.act)}</td>
+      <td class="px-3 py-2 text-right font-bold ${x.diff ? vCls[x.kind] : 'text-brand-gray'}">${x.diff ? sgn(x.diff) : '0'}</td>
+      <td class="px-3 py-2 text-right text-brand-gray">${sgn(x.cum)}</td>
+      <td class="px-3 py-2 text-xs text-brand-gray">${_rsEsc(x.ships)}</td><td class="px-3 py-2 text-xs text-brand-gray">${_rsEsc(x.note)}</td>
+      <td class="px-3 py-2 text-xs font-bold ${vCls[x.kind]}">${_rsEsc(x.verdict)}</td>
+    </tr>`).join('') : '<tr><td colspan="9" class="px-3 py-10 text-center text-brand-gray">차이 나는 날이 없습니다.</td></tr>';
+  document.getElementById('sb-result-wrap').classList.remove('hidden');
+}
+function _sbWorkbook(r){
+  const wb = XLSX.utils.book_new();
+  const s1 = [['수불 비교', `${r.code} · ${r.name}`], [], ['비교 기간(장부일자)', `${r.start} ~ ${r.end}`], ['장부 출고', r.sumL], ['실제 출고', r.sumA], ['차이 (장부 − 실제)', r.sumL - r.sumA], [],
+    ['구분', '장부일자', '요일', '장부 출고', '실제 출고', '차이', '판정', '장부 비고', '실제 출고일(수량)']];
+  [...r.extra, ...r.missing, ...r.shift].forEach(x => s1.push([x.kind === 'shift' ? '날짜 차이' : '합계 차이', x.date, x.dow, x.led, x.act, x.diff, x.verdict, x.note, x.ships]));
+  s1.push([], ['참고']);
+  if (r.before.n) s1.push(['', `비교 기간 이전 장부: 입고 ${r.before.inQ}, 출고 ${r.before.outQ} (비교 안 됨)`]);
+  if (r.negStock.n) s1.push(['', `장부 누적재고 마이너스 ${r.negStock.n}행 (처음 ${r.negStock.first}, 최저 ${r.negStock.min})`]);
+  if (r.lastStock != null) s1.push(['', `장부 마지막 재고 ${r.lastStock} (${r.lastDate})`]);
+  s1.push(['', '규칙: 장부일자 = 출고일의 다음 영업일 (주말 · 공휴일 제외)']);
+  const ws1 = XLSX.utils.aoa_to_sheet(s1); ws1['!cols'] = [{ wch: 18 }, { wch: 14 }, { wch: 6 }, { wch: 10 }, { wch: 10 }, { wch: 8 }, { wch: 40 }, { wch: 20 }, { wch: 40 }];
+  XLSX.utils.book_append_sheet(wb, ws1, '요약');
+  const s2 = [['장부일자', '요일', '장부 출고', '실제 출고', '차이', '누적 차이', '판정', '장부 비고', '실제 출고일(수량)']];
+  r.days.forEach(x => s2.push([x.date, x.dow, x.led, x.act, x.diff, x.cum, x.verdict, x.note, x.ships]));
+  const ws2 = XLSX.utils.aoa_to_sheet(s2); ws2['!cols'] = [{ wch: 12 }, { wch: 5 }, { wch: 9 }, { wch: 9 }, { wch: 7 }, { wch: 9 }, { wch: 40 }, { wch: 20 }, { wch: 40 }];
+  ws2['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: s2.length - 1, c: 8 } }) };
+  XLSX.utils.book_append_sheet(wb, ws2, '일자별 비교');
+  const s3 = [['출고일자', '요일', '출고시간', '장부 반영일(계산)', '출고수량', '주문번호', '운송장번호', '주문상태', '품목코드', '품목명']];
+  [...r.act].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).forEach(a => s3.push([a.date, _sbDow(a.date), a.time, a.bookDate, a.qty, a.order, a.waybill, a.status, a.code, a.name]));
+  const ws3 = XLSX.utils.aoa_to_sheet(s3); ws3['!cols'] = [{ wch: 12 }, { wch: 5 }, { wch: 10 }, { wch: 14 }, { wch: 8 }, { wch: 20 }, { wch: 16 }, { wch: 10 }, { wch: 14 }, { wch: 50 }];
+  ws3['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: s3.length - 1, c: 9 } }) };
+  XLSX.utils.book_append_sheet(wb, ws3, '실제출고 내역');
+  return wb;
+}
+function _sbDownload(){
+  if (!_sbResult) return;
+  const d = new Date();
+  const stamp = String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  XLSX.writeFile(_sbWorkbook(_sbResult), `수불비교_${String(_sbResult.code).replace(/[\\/:*?"<>|]/g, '_')}_${stamp}.xlsx`);
+}
+function _sbReset(){
+  _sbActual = null; _sbLedger = null; _sbResult = null; _sbFilter = 'diff';
+  ['sb-infoA', 'sb-infoB', 'sb-prod-wrap', 'sb-summary', 'sb-findings', 'sb-result-wrap'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hidden'); });
+  _sbUpdateButtons();
+}
+// 수불 비교 페이지(대시보드 복제) + 사이드바 메뉴 주입 — 로켓발주 재고확인 다음
+(function _initStockLedgerPage() {
+  try {
+    const dash = document.getElementById('page-dashboard');
+    if (dash && !document.getElementById('page-stockledger')) {
+      const pg = dash.cloneNode(true);
+      pg.id = 'page-stockledger';
+      pg.classList.remove('active');
+      pg.querySelectorAll('[id]').forEach(el => { if (el.id && el.id !== 'page-stockledger') el.id = el.id + '-sb'; });
+      const main = pg.querySelector('main');
+      if (main) main.innerHTML = _sbHtml();
+      dash.parentNode.appendChild(pg);
+      const ta = document.getElementById('sb-holidays'); if (ta) ta.value = _SB_HOLIDAYS_DEFAULT;
+    }
+    document.querySelectorAll('.sidebar nav').forEach(nav => {
+      if (nav.querySelector('[data-page="stockledger"]')) return;
+      const anchor = nav.querySelector('[data-page="rocketstock"]') || nav.querySelector('[data-page="pricecompare"]') || nav.querySelector('[data-page="dashboard"]');
+      if (!anchor) return;
+      const a = document.createElement('a');
+      a.href = '#'; a.setAttribute('data-page', 'stockledger');
+      a.className = anchor.className.replace(/\bactive\b/g, '');
+      a.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/></svg>수불 비교';
+      anchor.insertAdjacentElement('afterend', a);
+      a.onclick = (e) => { e.preventDefault(); navigate('stockledger'); };
+    });
+  } catch (e) { console.warn('[stockledger init]', e); }
 })();
 
 // 행사 계산기 — Ctrl+Z 되돌리기 / Ctrl+Y(또는 Ctrl+Shift+Z) 다시실행
