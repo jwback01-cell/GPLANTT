@@ -4053,7 +4053,7 @@ function _sbHtml(){
   const th = (t, al) => `<th class="text-${al || 'left'} px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">${t}</th>`;
   return `
       <section class="mt-2 pl-1 md:pl-2">
-        <h1 class="text-[1.8rem] md:text-[2.25rem] font-bold tracking-tight mb-2">수불 비교 📦</h1>
+        <h1 class="text-[1.8rem] md:text-[2.25rem] font-bold tracking-tight mb-2">도착보장 수불 비교 📦</h1>
         <p class="text-brand-gray text-base md:text-[1.1rem]">CJ <strong>실제출고현황</strong>과 <strong>장부</strong>의 출고 수량을 날짜별로 맞춰 봅니다. 장부일자는 <strong>출고일의 다음 영업일</strong>(월→화, 금·토·일→월, 공휴일은 그다음 날)로 계산합니다.</p>
       </section>
       <section class="bg-white rounded-4xl panel p-6 md:p-8">
@@ -4275,7 +4275,7 @@ function _sbRender(){
 }
 function _sbWorkbook(r){
   const wb = XLSX.utils.book_new();
-  const s1 = [['수불 비교', `${r.code} · ${r.name}`], [], ['비교 기간(장부일자)', `${r.start} ~ ${r.end}`], ['장부 출고', r.sumL], ['실제 출고', r.sumA], ['차이 (장부 − 실제)', r.sumL - r.sumA], [],
+  const s1 = [['도착보장 수불 비교', `${r.code} · ${r.name}`], [], ['비교 기간(장부일자)', `${r.start} ~ ${r.end}`], ['장부 출고', r.sumL], ['실제 출고', r.sumA], ['차이 (장부 − 실제)', r.sumL - r.sumA], [],
     ['구분', '장부일자', '요일', '장부 출고', '실제 출고', '차이', '판정', '장부 비고', '실제 출고일(수량)']];
   [...r.extra, ...r.missing, ...r.shift].forEach(x => s1.push([x.kind === 'shift' ? '날짜 차이' : '합계 차이', x.date, x.dow, x.led, x.act, x.diff, x.verdict, x.note, x.ships]));
   s1.push([], ['참고']);
@@ -4301,7 +4301,7 @@ function _sbDownload(){
   if (!_sbResult) return;
   const d = new Date();
   const stamp = String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
-  XLSX.writeFile(_sbWorkbook(_sbResult), `수불비교_${String(_sbResult.code).replace(/[\\/:*?"<>|]/g, '_')}_${stamp}.xlsx`);
+  XLSX.writeFile(_sbWorkbook(_sbResult), `도착보장_수불비교_${String(_sbResult.code).replace(/[\\/:*?"<>|]/g, '_')}_${stamp}.xlsx`);
 }
 function _sbReset(){
   _sbActual = null; _sbLedger = null; _sbResult = null; _sbFilter = 'diff';
@@ -4329,7 +4329,7 @@ function _sbReset(){
       const a = document.createElement('a');
       a.href = '#'; a.setAttribute('data-page', 'stockledger');
       a.className = anchor.className.replace(/\bactive\b/g, '');
-      a.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/></svg>수불 비교';
+      a.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/></svg>도착보장 수불 비교';
       anchor.insertAdjacentElement('afterend', a);
       a.onclick = (e) => { e.preventDefault(); navigate('stockledger'); };
     });
