@@ -12540,23 +12540,11 @@ async function _rolloverOverdueTodos() {
   const todayKey = _makeDateKey(now);
   const todayDue = _makeDueText(now);
   const tasks = [];
-  // 반복 업무: 시리즈(제목+반복+팀)별로 '가장 최근' 미완료 overdue 1건만 오늘로 이월
-  //   (과거 여러 미완료 occurrence 가 오늘에 무더기로 쌓이는 것 방지)
-  const _seriesLatest = new Map();
-  for (const t of todos) {
-    if (t.completed || !t.repeatLabel || !t.dateKey) continue;
-    const ek = t.endDateKey || t.dateKey;
-    if (ek >= todayKey) continue;
-    const key = `${t.title}|${t.repeatLabel}|${t.team || ''}`;
-    const cur = _seriesLatest.get(key);
-    if (!cur || ek > (cur.endDateKey || cur.dateKey)) _seriesLatest.set(key, t);
-  }
-  const _rollRecurIds = new Set([..._seriesLatest.values()].map(t => t.id));
 
   for (const t of todos) {
     if (t.completed) continue;
     if (!t.dateKey) continue;
-    if (t.repeatLabel && !_rollRecurIds.has(t.id)) continue; // 반복은 시리즈별 최신 1건만
+    // 반복 업무도 미완료면 모두 오늘로 이월 (예전엔 시리즈별 최신 1건만 옮겨 나머지가 과거 날짜에 남아 있었음, 2026-12-20)
     const endKey = t.endDateKey || t.dateKey;
     if (endKey >= todayKey) continue; // 오늘 또는 미래에 걸쳐있으면 그대로
     if (!t.endDateKey || t.endDateKey === t.dateKey) {
