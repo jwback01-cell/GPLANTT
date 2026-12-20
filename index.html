@@ -16167,6 +16167,17 @@ function renderCalendar() {
       });
     });
 
+    // 같은 이름·같은 기간·같은 완료상태 업무는 한 줄로 합침 (예: 이월된 '롯데온 장부 매출 수정' 5건 → 1줄 ×5)
+    {
+      const _m = new Map();
+      for (const t of tasks) {
+        const k = [t.title, t.startCol, t.endCol, t.completed ? 1 : 0, t.team].join('\u0001');
+        const g = _m.get(k);
+        if (g) { g.count++; g.ids.push(t.id); g.showTitle = g.showTitle || t.showTitle; }
+        else _m.set(k, Object.assign(t, { count: 1, ids: [t.id] }));
+      }
+      tasks.length = 0; _m.forEach(t => tasks.push(t));
+    }
     // 긴 업무 먼저 + 시작일 빠른 순으로 정렬 후 lane 배정
     tasks.sort((a, b) => a.startCol - b.startCol || (b.endCol - b.startCol) - (a.endCol - a.startCol));
     const lanes = []; // lanes[i] = [{startCol, endCol}, ...]
@@ -16264,11 +16275,12 @@ function renderCalendar() {
       const row      = t.lane + 2;   // row 1은 날짜 셀 영역
       const _isLastRecur = _lastRecurIds.has(t.id);
       const _lastBadge = _isLastRecur ? '<span style="flex-shrink:0;margin-left:4px;font-size:9px;font-weight:800;background:rgba(255,255,255,.9);color:#D93025;padding:0 4px;border-radius:6px;white-space:nowrap;">반복 마지막</span>' : '';
-      const label    = t.showTitle ? (`<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${escHtml(t.title)}</span>` + _lastBadge) : '';
+      const _cntBadge = (t.count > 1) ? `<span style="flex-shrink:0;margin-left:4px;font-size:9px;font-weight:800;background:rgba(255,255,255,.9);color:#333;padding:0 5px;border-radius:6px;white-space:nowrap;">×${t.count}</span>` : '';
+      const label    = t.showTitle ? (`<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${escHtml(t.title)}</span>` + _cntBadge + _lastBadge) : '';
       const teamColor = (!t.completed && t.team) ? _teamColor(t.team) : null;
       const teamStyle = teamColor ? `background:${teamColor};color:#fff;` : '';
-      const _ttl = _isLastRecur ? '반복 업무 마지막 회차입니다 — 다음 회차가 없으니 필요하면 새로 등록하세요. (클릭=상세/수정)' : '클릭하면 상세 보기/수정';
-      html += `<div class="cal-bar ${baseCls}" draggable="true" onclick="event.stopPropagation();todoEdit(${t.id})" ondragstart="calBarDragStart(event,${t.id})" ondragend="calBarDragEnd()" style="grid-column:${colStart} / ${colEnd}; grid-row:${row}; cursor:pointer;${teamStyle}" title="${_ttl}">${label}</div>`;
+      const _ttl = (t.count > 1) ? `같은 업무 ${t.count}건 — 클릭하면 아래 목록에서 각각 완료/수정` : _isLastRecur ? '반복 업무 마지막 회차입니다 — 다음 회차가 없으니 필요하면 새로 등록하세요. (클릭=상세/수정)' : '클릭하면 상세 보기/수정';
+      html += `<div class="cal-bar ${baseCls}" draggable="true" onclick="event.stopPropagation();${t.count > 1 ? `selectCalDay('${week[t.startCol].key}');setTimeout(()=>document.getElementById('cal-detail-panel')?.scrollIntoView({behavior:'smooth',block:'start'}),50)` : `todoEdit(${t.id})`}" ondragstart="calBarDragStart(event,${t.id})" ondragend="calBarDragEnd()" style="grid-column:${colStart} / ${colEnd}; grid-row:${row}; cursor:pointer;${teamStyle}" title="${_ttl}">${label}</div>`;
     });
 
     // 넘친 날짜: 8번째 줄에 '+N개 더보기'
