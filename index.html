@@ -16211,10 +16211,26 @@ function renderCalendar() {
 
   // 모든 주의 lane 수 미리 계산 → 최대값으로 모든 주 높이 통일
   const weekData = weeks.map(w => buildWeekBars(w));
-  const maxLanes = weekData.reduce((m, w) => Math.max(m, w.laneCount), 0);
+  // 한 칸에 최대 8줄까지만 표시 — 넘치면 8번째 줄에 '+N개 더보기' (클릭 시 그날 상세 목록)
+  const CAL_MAX_LANES = 8;
+  const maxLanes = Math.min(CAL_MAX_LANES, weekData.reduce((m, w) => Math.max(m, w.laneCount), 0));
 
   weeks.forEach((week, wIdx) => {
-    const { bars } = weekData[wIdx];
+    const { bars: _allBars } = weekData[wIdx];
+    // 마지막 줄(8번째) 이상에 놓인 바 개수를 날짜(열)별로 센다
+    const _lastLane = CAL_MAX_LANES - 1;
+    const _over = Array(7).fill(0);
+    _allBars.forEach(t => { if (t.lane >= _lastLane) for (let c = t.startCol; c <= t.endCol; c++) _over[c]++; });
+    // 8번째 줄 바는, 걸친 모든 날짜에 넘치는 바가 자기 하나뿐일 때만 그대로 보여 준다
+    const _fits = t => {
+      if (t.lane < _lastLane) return true;
+      if (t.lane > _lastLane) return false;
+      for (let c = t.startCol; c <= t.endCol; c++) if (_over[c] > 1) return false;
+      return true;
+    };
+    const bars = _allBars.filter(_fits);
+    const _hidden = Array(7).fill(0);
+    _allBars.forEach(t => { if (!_fits(t)) for (let c = t.startCol; c <= t.endCol; c++) _hidden[c]++; });
     // 헤더(28px) + lane * 24px + 여유 1fr
     const rows = `28px repeat(${Math.max(maxLanes,0)}, 24px) 1fr`;
     html += `<div class="cal-week" style="grid-template-rows:${rows}; min-height:130px;">`;
@@ -16253,6 +16269,12 @@ function renderCalendar() {
       const teamStyle = teamColor ? `background:${teamColor};color:#fff;` : '';
       const _ttl = _isLastRecur ? '반복 업무 마지막 회차입니다 — 다음 회차가 없으니 필요하면 새로 등록하세요. (클릭=상세/수정)' : '클릭하면 상세 보기/수정';
       html += `<div class="cal-bar ${baseCls}" draggable="true" onclick="event.stopPropagation();todoEdit(${t.id})" ondragstart="calBarDragStart(event,${t.id})" ondragend="calBarDragEnd()" style="grid-column:${colStart} / ${colEnd}; grid-row:${row}; cursor:pointer;${teamStyle}" title="${_ttl}">${label}</div>`;
+    });
+
+    // 넘친 날짜: 8번째 줄에 '+N개 더보기'
+    week.forEach((cell, c) => {
+      if (!cell || !_hidden[c]) return;
+      html += `<div class="cal-bar" onclick="event.stopPropagation();selectCalDay('${cell.key}');setTimeout(()=>document.getElementById('cal-detail-panel')?.scrollIntoView({behavior:'smooth',block:'start'}),50)" style="grid-column:${c+1} / ${c+2}; grid-row:${_lastLane + 2}; cursor:pointer;background:transparent;color:#5F6368;font-weight:700;justify-content:center;border:1px dashed #C4C7CC;" title="이 날짜의 업무 전체 보기">+${_hidden[c]}개 더보기</div>`;
     });
 
     html += `</div>`;
