@@ -3809,9 +3809,10 @@ function _rsHtml(){
           </div>
           <div>
             <div class="flex items-center gap-2 mb-2"><div class="w-8 h-8 rounded-[10px] flex items-center justify-center bg-green-100 shrink-0 text-green-600 font-black text-sm">2</div><h3 class="font-bold">재고</h3></div>
-            <p class="text-brand-gray text-xs mb-3">ERP 재고현황 export (상품명 · 상품코드 · 수량). 수량은 <strong>첫 번째 '수량' 열(전체창고재고)</strong>을 씁니다.</p>
+            <p class="text-brand-gray text-xs mb-3">ERP 재고현황 export (상품명 · 상품코드 · 수량). 재고수량은 <strong>파주창고(U열)</strong> 재고를 씁니다. 아래에서 다른 창고로 바꿀 수 있어요.</p>
             ${drop('rs-fileB', '재고 엑셀 선택', '.xlsx / .xls', '_rsLoadStock')}
             <div id="rs-infoB" class="hidden mt-3 text-xs text-brand-gray"></div>
+            <div id="rs-wh-wrap" class="hidden mt-3 flex items-center gap-2 text-sm"><span class="font-bold text-xs text-brand-gray shrink-0">재고 기준</span><select id="rs-wh" onchange="_rsBuildStock()" class="w-full min-w-0 px-3 py-1.5 rounded-full border border-brand-border text-sm focus:outline-none focus:border-brand-black"></select></div>
           </div>
         </div>
         <div class="flex items-center gap-2 mt-5 flex-wrap">
@@ -3873,6 +3874,24 @@ async function _rsLoadBook(file){
   info.classList.remove('hidden');
   _rsUpdateButtons();
 }
+// 재고 엑셀: 수량 열이 창고별로 여러 개 — 머리글 위쪽 행(병합된 창고명)에서 각 수량 열의 창고 이름을 찾음
+function _rsStockColumns(aoa, hr, iQtyFirst){
+  const hdr = aoa[hr] || [];
+  const ups = [hr - 1, hr - 2].filter(r => r >= 0).map(r => aoa[r] || []);
+  const label = c => {
+    for (const up of ups) { for (let k = c; k >= 0; k--) { const t = String(up[k] == null ? '' : up[k]).trim(); if (t) return t; } }
+    return '';
+  };
+  const cols = [];
+  hdr.forEach((v, c) => {
+    const t = String(v == null ? '' : v).trim();
+    if (!/수량|재고|창고/.test(t) || /코드|상품명|단가|금액|위치/.test(t)) return;
+    const up = label(c);
+    cols.push({ c, letter: XLSX.utils.encode_col(c), name: up && up !== t ? `${up} ${t}` : t });
+  });
+  if (!cols.length && iQtyFirst >= 0) cols.push({ c: iQtyFirst, letter: XLSX.utils.encode_col(iQtyFirst), name: '수량' });
+  return cols;
+}
 async function _rsLoadStock(file){
   if (!file) return;
   const info = document.getElementById('rs-infoB');
@@ -3881,23 +3900,43 @@ async function _rsLoadStock(file){
     let found = null;
     for (const n of wb.SheetNames) {
       const aoa = _rsAoa(wb.Sheets[n]);
-      const h = _rsFindHeader(aoa, ['상품명', '상품코드', '수량']);
+      const h = _rsFindHeader(aoa, ['상품명', '상품코드']);
       if (h) { found = { aoa, h }; break; }
     }
-    if (!found) throw new Error('상품명 · 상품코드 · 수량 머리글을 찾지 못했습니다.');
-    const [iName, iCode, iQty] = found.h.idx;
-    const byCode = new Map(), byName = new Map();
-    found.aoa.slice(found.h.r + 1).forEach(row => {
-      const code = _rsCode(row[iCode]); const name = String(row[iName] || '').trim();
-      if (!code || !name) return;          // '총 계' 같은 합계 행은 상품코드가 없어 제외
-      const it = { name, qty: _rsNum(row[iQty]), code };
-      byCode.set(code, it); byName.set(_rsKey(name), it);
-    });
-    _rsStock = { name: file.name, byCode, byName };
-    info.innerHTML = `✅ <strong>${_rsEsc(file.name)}</strong> · 재고 상품 ${byCode.size}개`;
-  } catch (e) { _rsStock = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; }
-  info.classList.remove('hidden');
+    if (!found) throw new Error('상품명 · 상품코드 머리글을 찾지 못했습니다.');
+    const iQty = (found.aoa[found.h.r] || []).map(_rsKey).indexOf(_rsKey('수량'));
+    const cols = _rsStockColumns(found.aoa, found.h.r, iQty);
+    if (!cols.length) throw new Error('수량 열을 찾지 못했습니다.');
+    // 기본: 이름에 '파주'가 있는 열 → 없으면 U열 → 없으면 첫 번째 수량 열
+    const def = cols.find(x => /파주/.test(x.name)) || cols.find(x => x.letter === 'U') || cols[0];
+    const sel = document.getElementById('rs-wh');
+    sel.innerHTML = cols.map(x => `<option value="${x.c}">${x.letter}열 · ${_rsEsc(x.name)}</option>`).join('');
+    sel.value = String(def.c);
+    document.getElementById('rs-wh-wrap').classList.remove('hidden');
+    _rsStock = { name: file.name, aoa: found.aoa, h: found.h, cols, byCode: new Map(), byName: new Map() };
+    _rsBuildStock();
+  } catch (e) { _rsStock = null; info.innerHTML = `<span class="text-brand-pink font-bold">불러오기 실패: ${_rsEsc(e.message || e)}</span>`; info.classList.remove('hidden'); }
   _rsUpdateButtons();
+}
+// 선택한 창고 열로 재고 맵 다시 만들기 (이미 비교했다면 결과도 다시 계산)
+function _rsBuildStock(){
+  if (!_rsStock || !_rsStock.aoa) return;
+  const { aoa, h, cols } = _rsStock;
+  const iQty = Number((document.getElementById('rs-wh') || {}).value);
+  const col = cols.find(x => x.c === iQty) || cols[0];
+  const [iName, iCode] = h.idx;
+  const byCode = new Map(), byName = new Map();
+  aoa.slice(h.r + 1).forEach(row => {
+    const code = _rsCode(row[iCode]); const name = String(row[iName] || '').trim();
+    if (!code || !name) return;          // '총 계' 같은 합계 행은 상품코드가 없어 제외
+    const it = { name, qty: _rsNum(row[col.c]), code };
+    byCode.set(code, it); byName.set(_rsKey(name), it);
+  });
+  Object.assign(_rsStock, { byCode, byName, col });
+  const info = document.getElementById('rs-infoB');
+  info.innerHTML = `✅ <strong>${_rsEsc(_rsStock.name)}</strong> · 재고 상품 ${byCode.size}개 · 재고 기준 <strong>${col.letter}열 ${_rsEsc(col.name)}</strong>` + (/파주/.test(col.name) ? '' : ' <span class="text-orange-500 font-bold">(파주창고 아님)</span>');
+  info.classList.remove('hidden');
+  if (_rsResult) _rsProcess();
 }
 function _rsUpdateButtons(){
   const p = document.getElementById('rs-process-btn'); if (p) p.disabled = !(_rsBook && _rsStock);
@@ -3973,7 +4012,7 @@ function _rsDownload(){
   // 발주 시트의 원래 열을 그대로 두고 맨 끝에 재고수량 · 재고 상품명 · 판정을 붙임
   let width = 0; [header, ...rows].forEach(r => { for (let i = r.length - 1; i >= 0; i--) { if (String(r[i]).trim() !== '') { width = Math.max(width, i + 1); break; } } });
   const pad = r => { const a = r.slice(0, width); while (a.length < width) a.push(''); return a; };
-  const aoa = [pad(header).concat(['재고수량', '재고 상품명', '판정'])];
+  const aoa = [pad(header).concat([_rsStock && _rsStock.col ? `재고수량(${_rsStock.col.name})` : '재고수량', '재고 상품명', '판정'])];
   rows.forEach((r, i) => { const o = out[i]; aoa.push(pad(r).concat(o.hit ? [o.hit.qty, o.hit.name, o.short ? '재고부족' : ''] : ['미매칭', '미매칭', '미매칭'])); });
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = aoa[0].map((h, i) => ({ wch: i >= width ? (i === width + 1 ? 50 : 10) : (String(h).includes('상품이름') ? 50 : 12) }));
@@ -3986,7 +4025,7 @@ function _rsDownload(){
 }
 function _rsReset(){
   _rsBook = null; _rsStock = null; _rsResult = null; _rsFilter = 'all';
-  ['rs-infoA', 'rs-infoB', 'rs-sheet-wrap', 'rs-summary', 'rs-result-wrap'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hidden'); });
+  ['rs-infoA', 'rs-infoB', 'rs-wh-wrap', 'rs-sheet-wrap', 'rs-summary', 'rs-result-wrap'].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add('hidden'); });
   _rsUpdateButtons();
 }
 // 로켓발주 재고확인 페이지(대시보드 복제) + 사이드바 메뉴 주입 — 가격비교 초기화 뒤에 실행
