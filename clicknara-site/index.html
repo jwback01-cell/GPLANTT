@@ -3838,6 +3838,7 @@ function _rsHtml(){
               <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">확정수량</th>
               <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">상품별 확정합계</th>
               <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">재고수량</th>
+              <th class="text-right px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">총 재고수량</th>
               <th class="text-left px-3 py-2 font-bold border-b border-brand-border">재고 상품명</th>
               <th class="text-center px-3 py-2 font-bold whitespace-nowrap border-b border-brand-border">판정</th>
             </tr></thead>
@@ -3925,16 +3926,19 @@ function _rsBuildStock(){
   const iQty = Number((document.getElementById('rs-wh') || {}).value);
   const col = cols.find(x => x.c === iQty) || cols[0];
   const [iName, iCode] = h.idx;
+  // 총 재고수량: F열 → 없으면 이름에 '전체'·'총'·'합계'가 있는 수량 열
+  const fHead = String((aoa[h.r] || [])[5] == null ? '' : aoa[h.r][5]).trim();
+  const tot = cols.find(x => x.letter === 'F') || (fHead ? { c: 5, letter: 'F', name: fHead } : null) || cols.find(x => /전체|총|합계/.test(x.name)) || null;
   const byCode = new Map(), byName = new Map();
   aoa.slice(h.r + 1).forEach(row => {
     const code = _rsCode(row[iCode]); const name = String(row[iName] || '').trim();
     if (!code || !name) return;          // '총 계' 같은 합계 행은 상품코드가 없어 제외
-    const it = { name, qty: _rsNum(row[col.c]), code };
+    const it = { name, qty: _rsNum(row[col.c]), total: tot ? _rsNum(row[tot.c]) : null, code };
     byCode.set(code, it); byName.set(_rsKey(name), it);
   });
-  Object.assign(_rsStock, { byCode, byName, col });
+  Object.assign(_rsStock, { byCode, byName, col, tot });
   const info = document.getElementById('rs-infoB');
-  info.innerHTML = `✅ <strong>${_rsEsc(_rsStock.name)}</strong> · 재고 상품 ${byCode.size}개 · 재고 기준 <strong>${col.letter}열 ${_rsEsc(col.name)}</strong>` + (/파주/.test(col.name) ? '' : ' <span class="text-orange-500 font-bold">(파주창고 아님)</span>');
+  info.innerHTML = `✅ <strong>${_rsEsc(_rsStock.name)}</strong> · 재고 상품 ${byCode.size}개 · 재고 기준 <strong>${col.letter}열 ${_rsEsc(col.name)}</strong>` + (tot ? ` · 총 재고 <strong>${tot.letter}열 ${_rsEsc(tot.name)}</strong>` : ' · <span class="text-orange-500 font-bold">총 재고 열 없음</span>') + (/파주/.test(col.name) ? '' : ' <span class="text-orange-500 font-bold">(파주창고 아님)</span>');
   info.classList.remove('hidden');
   if (_rsResult) _rsProcess();
 }
@@ -4001,9 +4005,10 @@ function _rsRender(){
       <td class="px-3 py-2 text-right">${fmt(o.conf)}</td>
       <td class="px-3 py-2 text-right text-brand-gray">${fmt(o.total)}</td>
       <td class="px-3 py-2 text-right font-bold ${o.hit && o.hit.qty <= 0 ? 'text-brand-pink' : ''}">${o.hit ? fmt(o.hit.qty) : '<span class="text-brand-pink">미매칭</span>'}</td>
+      <td class="px-3 py-2 text-right text-brand-gray">${o.hit && o.hit.total != null ? fmt(o.hit.total) : '-'}</td>
       <td class="px-3 py-2">${o.hit ? _rsEsc(o.hit.name) : `<span class="text-brand-pink font-bold">미매칭</span>${o.inSku ? '' : ' <span class="text-xs text-brand-gray">(SKU리스트에 없음)</span>'}`}</td>
       <td class="px-3 py-2 text-center whitespace-nowrap">${!o.hit ? '<span class="text-xs font-bold text-brand-pink">미매칭</span>' : o.short ? '<span class="text-xs font-bold text-orange-500">재고부족</span>' : '<span class="text-xs font-bold text-green-600">OK</span>'}</td>
-    </tr>`).join('') : '<tr><td colspan="8" class="px-3 py-10 text-center text-brand-gray">해당하는 행이 없습니다.</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="9" class="px-3 py-10 text-center text-brand-gray">해당하는 행이 없습니다.</td></tr>';
   document.getElementById('rs-result-wrap').classList.remove('hidden');
 }
 function _rsDownload(){
@@ -4012,10 +4017,10 @@ function _rsDownload(){
   // 발주 시트의 원래 열을 그대로 두고 맨 끝에 재고수량 · 재고 상품명 · 판정을 붙임
   let width = 0; [header, ...rows].forEach(r => { for (let i = r.length - 1; i >= 0; i--) { if (String(r[i]).trim() !== '') { width = Math.max(width, i + 1); break; } } });
   const pad = r => { const a = r.slice(0, width); while (a.length < width) a.push(''); return a; };
-  const aoa = [pad(header).concat([_rsStock && _rsStock.col ? `재고수량(${_rsStock.col.name})` : '재고수량', '재고 상품명', '판정'])];
-  rows.forEach((r, i) => { const o = out[i]; aoa.push(pad(r).concat(o.hit ? [o.hit.qty, o.hit.name, o.short ? '재고부족' : ''] : ['미매칭', '미매칭', '미매칭'])); });
+  const aoa = [pad(header).concat([_rsStock && _rsStock.col ? `재고수량(${_rsStock.col.name})` : '재고수량', _rsStock && _rsStock.tot ? `총 재고수량(${_rsStock.tot.letter}열)` : '총 재고수량', '재고 상품명', '판정'])];
+  rows.forEach((r, i) => { const o = out[i]; aoa.push(pad(r).concat(o.hit ? [o.hit.qty, o.hit.total == null ? '' : o.hit.total, o.hit.name, o.short ? '재고부족' : ''] : ['미매칭', '', '미매칭', '미매칭'])); });
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = aoa[0].map((h, i) => ({ wch: i >= width ? (i === width + 1 ? 50 : 10) : (String(h).includes('상품이름') ? 50 : 12) }));
+  ws['!cols'] = aoa[0].map((h, i) => ({ wch: i >= width ? (i === width + 2 ? 50 : 12) : (String(h).includes('상품이름') ? 50 : 12) }));
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: aoa[0].length - 1 } }) };
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, String(sheet).slice(0, 31));
