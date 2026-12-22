@@ -18941,11 +18941,23 @@ async function downloadSeoulLiving(mode, actionType) {
   const targetDepot = mode === 'cloth' ? '서울리빙 의류' : mode === 'etc' ? '서울리빙 그외' : '서울리빙';
   const _norm = s => String(s || '').replace(/\s+/g, '').trim();
   const target = _norm(targetDepot);
-  const orders = _paOrders.filter(o => _norm(_extDepotName(o)) === target);
+  let orders = _paOrders.filter(o => _norm(_extDepotName(o)) === target);
+
+  // 대상 배송처 주문이 없으면 — 예전에 수집한 목록일 수 있으니 주문수집 조건 그대로 한 번 다시 조회
+  if (!orders.length && typeof fetchPlayautoOrders === 'function') {
+    _msg('수집된 목록에 해당 주문이 없어 플레이오토에서 최신 주문을 다시 가져오는 중...', 'text-brand-gray');
+    try { await fetchPlayautoOrders(); } catch (_) {}
+    if (Array.isArray(_paOrders)) orders = _paOrders.filter(o => _norm(_extDepotName(o)) === target);
+  }
 
   if (!orders.length) {
     const depotList = [...new Set(_paOrders.map(o => _extDepotName(o)).filter(Boolean))];
-    const hint = depotList.length ? `\n\n(수집된 주문의 배송처: ${depotList.join(', ')})` : '';
+    const _rng = [document.getElementById('pa-order-start')?.value, document.getElementById('pa-order-end')?.value].filter(Boolean).join(' ~ ');
+    const _st = document.getElementById('pa-order-status');
+    const _stLab = _st ? (_st.options[_st.selectedIndex]?.text || '') : '';
+    const hint = (depotList.length ? `\n\n(수집된 주문 ${_paOrders.length}건의 배송처: ${depotList.join(', ')})` : '')
+      + `\n주문수집 조건: ${_rng || '기간 없음'}${_stLab ? ' / ' + _stLab : ''}`
+      + `\n\n플레이오토에서 해당 주문의 배송처가 "${targetDepot}"로 지정돼 있는지, 주문수집 기간·상태가 맞는지 확인해 주세요.`;
     gplanAlert(`배송처가 "${targetDepot}"인 주문이 없습니다.${hint}`, { type: 'warn', title: '해당 주문 없음' });
     _msg(`배송처가 "${targetDepot}"인 주문이 없습니다.`, 'text-brand-pink');
     return;
