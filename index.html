@@ -6101,9 +6101,7 @@ function renderWeeklyBars() {
     _ledgerEntries.forEach(r => {
       const d = r['날짜'] || '';
       if (!d) return;
-      const qty = r['수량'] || 0;
-      const price = r['단가(vat포함)'] || 0;
-      dailySales[d] = (dailySales[d] || 0) + (qty * price);
+      dailySales[d] = (dailySales[d] || 0) + _ledgerSales(r);
     });
   }
 
@@ -12964,6 +12962,38 @@ async function clearAllCompleted() {
 // ── Ledger Entry Import ──────────────────────
 let _ledgerEntries = [];
 
+// 업로드 데이터 한 행의 매출(VAT포함 라인 합계)
+//   업로드 데이터의 단가(price)는 이미 수량이 반영된 '라인 합계' (플레이오토 pay_price, 이카운트 전송도 합계로 취급)
+//   → 수량을 다시 곱하면 수량 2개 이상 주문의 매출이 부풀려짐 (2026-12-26, 이번 달 매출 1,626만 원 과다 문제)
+//   예외: 서울리빙(수동) 등 매입처 수기 주문은 단가가 '개당 금액'으로 저장됨 → 이카운트 전송과 같은 규칙으로 합계 환산
+function _uploadRowSalesTotal(r) {
+  if (!r) return 0;
+  const q = Number(r.qty) || 0;
+  const p = Number(r.price) || 0;
+  const aq = Math.abs(q);
+  if (aq > 1) {
+    const sp = Math.abs(Number(r.supply) || 0), ap = Math.abs(p);
+    let perUnit = false;
+    try { perUnit = sp > 0 && typeof _isPurchaseSite === 'function' && _isPurchaseSite(r.site) && (Math.abs(ap - sp) < 1 || Math.abs(ap * aq - sp) < 1); } catch (_) {}
+    if (perUnit) return ap * q;   // 개당 금액 → 합계 (반품 음수 수량이면 음수)
+  }
+  // 라인 합계 — 부호는 수량(반품 음수)을 따른다
+  if (q < 0) return -Math.abs(p);
+  if (q === 0) return 0;
+  return p;
+}
+// 매출 장부 행(_ledgerEntries)의 매출 / 원가 합계
+//   업로드 데이터에서 동기화된 행은 _매출(라인 합계)·원가(라인 합계)를 그대로 사용,
+//   엑셀로 직접 가져온 장부 행은 기존대로 수량×단가, 원가×수량.
+function _ledgerSales(r) {
+  if (r && r['_매출'] != null) return Number(r['_매출']) || 0;
+  return (Number(r && r['수량']) || 0) * (Number(r && r['단가(vat포함)']) || 0);
+}
+function _ledgerCostTotal(r) {
+  if (r && r['_매출'] != null) return Number(r['원가']) || 0;
+  return (Number(r && r['원가']) || 0) * (Number(r && r['수량']) || 0);
+}
+
 // 장부 업로드의 "업로드 데이터" → 매출 장부 탭들의 데이터 소스로 동기화
 function syncLedgerFromUploadData() {
   let data = [];
@@ -12984,7 +13014,8 @@ function syncLedgerFromUploadData() {
     '택배비용'     : Number(r.shipCost || 0),
     '원가'         : Number(r.cost || 0),
     '수령자명'     : r.receiver   || '',
-    '이익'         : Number(r.profit || 0)
+    '이익'         : Number(r.profit || 0),
+    '_매출'        : _uploadRowSalesTotal(r)
   }));
 }
 
@@ -13157,7 +13188,7 @@ function renderLedgerEntries() {
   let totalQty = 0, totalSales = 0, totalCost = 0, totalProfit = 0;
   _ledgerEntries.forEach(r => {
     totalQty    += r['수량'] || 0;
-    totalSales  += (r['수량'] || 0) * (r['단가(vat포함)'] || 0);
+    totalSales  += _ledgerSales(r);
     totalCost   += r['원가'] || 0;
     totalProfit += r['이익'] || 0;
   });
@@ -13859,11 +13890,9 @@ function _buildMonthlyDataFromEntries() {
     const m = parseInt(d.split('-')[1]) || 0;
     if (m < 1 || m > 12) return;
     if (!monthMap[m]) monthMap[m] = { label: m + '월', sales: 0, purchase: 0, fee: 0, delivery: 0 };
-    const qty = r['수량'] || 0;
-    const price = r['단가(vat포함)'] || 0;
-    const sales = qty * price;
+    const sales = _ledgerSales(r);
     monthMap[m].sales    += sales;
-    monthMap[m].purchase += (r['원가'] || 0) * qty;
+    monthMap[m].purchase += _ledgerCostTotal(r);
     monthMap[m].delivery += (r['택배비'] || 0) + (r['택배비용'] || 0);
     monthMap[m].fee      += Math.round(sales * 0.08);
   });
@@ -14338,7 +14367,7 @@ function _getProductRowsFromEntries(m, range) {
     const qty = r['수량'] || 0;
     const price = r['단가(vat포함)'] || 0;
     map[name].qty      += qty;
-    map[name].sales    += qty * price;
+    map[name].sales    += _ledgerSales(r);
     map[name].purchase += (r['원가'] || 0);   // 원가는 이미 라인합계(단가×수량) — 수량 재곱 금지
     // 순이익 구성 항목 — 공급가 + 택배비 − 원가 − 택배비용 = 이익
     map[name].supply   += r['공급가'] || 0;
@@ -14377,7 +14406,7 @@ function _getChannelRowsFromEntries(m, range) {
     const qty = r['수량'] || 0;
     const price = r['단가(vat포함)'] || 0;
     map[name].orders += 1;
-    map[name].sales  += qty * price;
+    map[name].sales  += _ledgerSales(r);
     map[name].supply += r['공급가'] || 0;
     map[name].profit += r['이익'] || 0;
   });
@@ -27187,7 +27216,7 @@ function renderUploadData() {
     const ads = (typeof _loadAdCosts === 'function' ? _loadAdCosts() : []);
     if (!ads.length) return m;
     const _rnA = s => String(s == null ? '' : s).replace(/[^0-9a-z가-힣]/gi, '').toLowerCase();
-    const rowRev = r => (Number(r.price) || 0) * (Number(r.qty) || 0);
+    const rowRev = r => _uploadRowSalesTotal(r);
     // 반품/교환·수량≤0 행은 리워드 배분 대상에서 제외 (판매 행에만 리워드가 붙도록)
     const _isNonSale = r => (Number(r.qty) || 0) <= 0
       || r._isReturn || r.template === 'manual-return'
