@@ -13449,10 +13449,16 @@ function _returnUnitPriceFor(r) {
 function _returnAmountInRange(start, end) {
   try {
     const all = (typeof _loadReturns === 'function') ? _loadReturns() : [];
+    // 업로드 데이터에 연결된 음수 행(_retKey)이 있는 반품은 그 행이 이미 매출·마진을 차감함 → 제외
+    //   (클레임 관리 → 반품 데이터 저장 시 업로드 음수 행도 함께 생성되는데, 여기서 판매가 전액을 또 빼
+    //    순이익이 크게 낮아지던 문제, 2026-12-26)
+    const _linked = new Set();
+    try { (typeof _loadUploadData === 'function' ? _loadUploadData() : []).forEach(u => { if (u && u._retKey) _linked.add(u._retKey); }); } catch (_) {}
     let total = 0;
     all.forEach(r => {
       // 업로드 데이터에서 반품/교환으로 변환된 표시용 행은 이미 업로드 음수 행이 매출을 차감함 → 이중차감 방지
       if (r._fromUpload) return;
+      if (r._key && _linked.has(r._key)) return;
       const d = (typeof _normReturnOutDate === 'function') ? _normReturnOutDate(r.outDate) : String(r.outDate || '').slice(0, 10);
       if (!d) return;
       if (start && d < start) return;
