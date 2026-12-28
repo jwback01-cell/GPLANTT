@@ -19966,10 +19966,18 @@ function _processExternalOrderFile(file) {
         return;
       }
 
+      // 엑셀에서 숫자로 저장돼 앞자리 0이 빠진 연락처/우편번호 복구 (1071124047 → 01071124047, 4224 → 04224)
+      const _fixPhone = v => { const s = String(v || '').trim(); return /^[1-9]\d{8,9}$/.test(s) ? '0' + s : s; };
+      rows.forEach(r => {
+        r.phone = _fixPhone(r.phone); r.phone2 = _fixPhone(r.phone2);
+        if (/^\d{4}$/.test(r.zip)) r.zip = '0' + r.zip;
+      });
+      const shopHint = _extDetectShopHint(rows);
       const payload = { fileName: file.name, sheetName, savedAt: new Date().toISOString(), rows };
+      if (shopHint) payload.shopHint = shopHint;
       try { localStorage.setItem(EXT_UPLOAD_KEY, JSON.stringify(payload)); } catch(_) {}
       _renderExternalOrderUpload(payload);
-      _extUploadMsg(`"${sheetName}" 시트에서 ${rows.length}건 업로드 완료.`, 'ok');
+      _extUploadMsg(`"${sheetName}" 시트에서 ${rows.length}건 업로드 완료.` + (shopHint ? ` 업체명이 '${shopHint}'라서 플레이오토 업로드 때 ${shopHint} 수동 쇼핑몰을 자동으로 고릅니다.` : ''), 'ok');
     } catch (err) {
       _extUploadMsg('파일을 읽는 중 오류가 발생했습니다: ' + err.message, 'error');
     }
@@ -20056,6 +20064,22 @@ function _loadExternalOrderUpload() {
   try { return JSON.parse(localStorage.getItem(EXT_UPLOAD_KEY) || 'null'); } catch(_) { return null; }
 }
 
+// 엑셀의 업체명이 모두 같고 직접 입력 대상 업체(핫트랙스 등)이면 그 이름을 쇼핑몰 힌트로 — 서울리빙 발주서는 힌트 없음(기존 동작 유지)
+const EXT_MANUAL_COMPANIES = ['핫트랙스'];
+function _extDetectShopHint(rows) {
+  const names = Array.from(new Set((rows || []).map(r => String(r.company || '').trim()).filter(Boolean)));
+  if (names.length !== 1) return '';
+  const c = names[0], cn = c.replace(/\s+/g, '').toLowerCase();
+  if (/서울/.test(c)) return '';
+  if (EXT_MANUAL_COMPANIES.some(k => cn.includes(k.toLowerCase()))) return c;
+  const shops = (typeof _paGetShops === 'function' ? _paGetShops() : []) || [];
+  const hit = shops.some(s => {
+    const nm = String(s.shop_name || '');
+    return (/\(수동\)|수동쇼핑몰|직접입력/.test(nm) || /^Z\d+/.test(String(s.shop_cd || ''))) && nm.replace(/\s+/g, '').toLowerCase().includes(cn);
+  });
+  return hit ? c : '';
+}
+
 // ── 주문 직접 입력 (핫트랙스 등) ─────────────────
 // 입력한 주문을 외부업체 주문 목록(EXT_UPLOAD_KEY)에 추가 → 기존 '플레이오토에 신규주문으로 업로드 (API)'로 전송
 function _extManualItemRowHtml(v) {
@@ -20066,6 +20090,16 @@ function _extManualItemRowHtml(v) {
       <input type="number" min="0" class="ext-man-supply col-span-2 bg-brand-bg border border-brand-border rounded-xl px-3 py-2 text-sm text-right focus:outline-none focus:border-brand-blue" placeholder="공급가(개당)" value="${v.supply || ''}">
       <button type="button" onclick="this.closest('.ext-man-item').remove()" class="col-span-1 text-brand-gray hover:text-brand-pink text-lg leading-none" title="이 상품 삭제">✕</button>
     </div>`;
+}
+// 핫트랙스 엑셀 양식 — 외부업체 주문 양식과 같은 열, 업체명은 '핫트랙스'로 채운 예시 1행. 연락처/우편번호/주문번호 열은 텍스트 서식
+function downloadExtManualTemplate() {
+  const ex = ['김추월','','01071124047','핫트랙스','','14224','경기도 광명시 사성로103번길 14 (철산동, 광복현대아파트) 104동 203호',1,8415,'스테인레스 주방 수세미 퐁퐁 세제 거치대 선반','','','226122500990',''];
+  const ws = XLSX.utils.aoa_to_sheet([EXT_UPLOAD_COLS, ex]);
+  [2, 4, 5, 12].forEach(c => { const a = XLSX.utils.encode_cell({ r: 1, c }); ws[a] = { t: 's', v: String(ex[c]), z: '@' }; });
+  ws['!cols'] = [{wch:10},{wch:14},{wch:16},{wch:14},{wch:16},{wch:10},{wch:50},{wch:6},{wch:10},{wch:44},{wch:10},{wch:10},{wch:16},{wch:30}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '외부업체 주문 양식');
+  XLSX.writeFile(wb, '핫트랙스_주문_업로드_양식.xlsx');
 }
 function openExtManualOrderDialog() {
   const old = document.getElementById('ext-manual-modal'); if (old) old.remove();
@@ -20110,6 +20144,7 @@ function openExtManualOrderDialog() {
           <div id="ext-man-items" class="flex flex-col gap-2">${_extManualItemRowHtml()}</div>
           <button type="button" onclick="document.getElementById('ext-man-items').insertAdjacentHTML('beforeend', _extManualItemRowHtml())" class="self-start px-3 py-1.5 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg">+ 상품 추가</button>
           <div class="text-[11px] text-brand-gray">공급가를 비우면 업로드할 때 상품 매핑 / 상품 관리의 공급가를 씁니다.</div>
+          <div class="text-[11px] text-brand-gray">여러 건은 엑셀로도 올릴 수 있습니다: <button type="button" onclick="downloadExtManualTemplate()" class="underline font-bold text-brand-black">핫트랙스 엑셀 양식 받기</button> → 채운 뒤 아래 '엑셀 파일 업로드' 칸에 올리기</div>
         </div>
         <div id="ext-man-msg-box" class="hidden text-sm font-semibold"></div>
       </div>
