@@ -20871,8 +20871,13 @@ function _savePaUploadShop(cd, id) {
 // 기본 쇼핑몰 해결 — 저장된 값이 없으면 캐시에서 "서울리빙"을 찾아 기본값으로 사용
 function _paResolveDefaultShop() {
   const stored = _loadPaUploadShop();
-  if (stored.cd && stored.id) return stored;
   const shops = (typeof _paGetShops === 'function' ? _paGetShops() : []) || [];
+  const _manualShop = s => /\(수동\)|수동쇼핑몰|직접입력/.test(String(s.shop_name || '')) || /^Z\d+/.test(String(s.shop_cd || ''));
+  if (stored.cd && stored.id) {
+    // 직접 입력 주문(핫트랙스 등)에서 예전에 연동 쇼핑몰(B694 등)을 골라 저장해 둔 경우는 무시 — API가 e2056 으로 거부함
+    const known = _paUploadHint ? shops.find(s => String(s.shop_cd || '') === String(stored.cd)) : null;
+    if (!(known && !_manualShop(known))) return stored;
+  }
   if (_paUploadHint) {
     // 업체명(예: 핫트랙스)이 들어간 쇼핑몰 — 수동 쇼핑몰 우선. 없으면 비워 두고 사용자가 고르게 함
     const hn = String(_paUploadHint).replace(/\s+/g, '').toLowerCase();
@@ -21370,6 +21375,16 @@ async function submitPaNewOrders() {
       const res = await _paRawRequest(path, { method: 'POST', body: JSON.stringify(body) });
       const text = await res.text();
       let data; try { data = JSON.parse(text); } catch(_) { data = text; }
+      // 예전 버전 중계 서버는 업무 오류(e2056 등)를 받고도 다른 인증 방식으로 재시도해 '인증토큰 누락'으로 덮어씀 —
+      //   진단 정보에서 실제로 인증이 통과된 첫 응답을 꺼내 그 오류를 보여준다.
+      try {
+        const atts = data && data._paProxyDiag && Array.isArray(data._paProxyDiag.attempts) ? data._paProxyDiag.attempts : [];
+        for (const a of atts) {
+          let b = null; try { b = JSON.parse(a.upstream && a.upstream.body || ''); } catch(_) {}
+          const m = b && Array.isArray(b.messages) ? b.messages.join(' ') : '';
+          if (b && b.error_code && String(b.error_code) !== '401' && String(b.error_code) !== '403' && !/인증토큰|Authorization/.test(m)) { data = b; break; }
+        }
+      } catch(_) {}
       entry.http = res.status;
       entry.raw = data;
       // 가이드 응답: [{ uniq, bundle_no, status, message }]  실패 시: { error_code, messages:[...] }
@@ -21390,6 +21405,9 @@ async function submitPaNewOrders() {
                    || (errorCode ? `error_code: ${errorCode}` : '')
                    || (!isSuccess && res.ok ? 'uniq/bundle_no 없음' : '')
                    || (!res.ok ? `HTTP ${res.status}` : '');
+      if (String(errorCode) === 'e2056' || /직접입력한 쇼핑몰/.test(entry.message)) {
+        entry.message += ' → 선택한 쇼핑몰은 플레이오토 연동 쇼핑몰이라 API로 주문을 넣을 수 없습니다. 플레이오토에 직접입력(수동) 쇼핑몰(예: 핫트랙스(수동))을 만들고 위 쇼핑몰 선택에서 그 쇼핑몰을 고르세요.';
+      }
 
       // 콘솔에 상세 로그 (디버깅용 — F12 > Console 에서 확인)
       const _opt0 = (body && Array.isArray(body.opts) && body.opts[0]) || {};
