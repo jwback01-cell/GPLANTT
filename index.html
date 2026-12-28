@@ -4525,6 +4525,9 @@ input[type="date"]{padding-right:1.9rem !important;background-image:url("data:im
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
                 📥 메일에서 자동 가져오기
               </button>
+              <button onclick="openExtManualOrderDialog()" title="핫트랙스 등 메일로 오지 않는 주문을 직접 입력해 아래 목록에 추가 → '플레이오토에 신규주문으로 업로드'로 전송" class="px-4 py-2 rounded-full bg-brand-black text-white text-xs font-bold hover:bg-[#333] flex items-center gap-1.5">
+                ✍️ 주문 직접 입력 (핫트랙스)
+              </button>
               <button onclick="downloadExternalUploadTemplate()" title="업로드된 외부업체 주문을 플레이오토 '주문 엑셀 업로드'에 바로 올릴 수 있는 양식으로 다운로드 (업로드 전이면 빈 양식)" class="px-4 py-2 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg flex items-center gap-1.5">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 업로드 양식 다운로드
@@ -20053,6 +20056,152 @@ function _loadExternalOrderUpload() {
   try { return JSON.parse(localStorage.getItem(EXT_UPLOAD_KEY) || 'null'); } catch(_) { return null; }
 }
 
+// ── 주문 직접 입력 (핫트랙스 등) ─────────────────
+// 입력한 주문을 외부업체 주문 목록(EXT_UPLOAD_KEY)에 추가 → 기존 '플레이오토에 신규주문으로 업로드 (API)'로 전송
+function _extManualItemRowHtml(v) {
+  v = v || {};
+  return `<div class="ext-man-item grid grid-cols-12 gap-2 items-center">
+      <input type="text" class="ext-man-name col-span-7 bg-brand-bg border border-brand-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-brand-blue" placeholder="상품명 (예: 스테인레스 주방 수세미 퐁퐁 세제 거치대 선반)" value="${_escapeHtml(v.name || '')}">
+      <input type="number" min="1" class="ext-man-qty col-span-2 bg-brand-bg border border-brand-border rounded-xl px-3 py-2 text-sm text-right focus:outline-none focus:border-brand-blue" placeholder="수량" value="${v.qty || 1}">
+      <input type="number" min="0" class="ext-man-supply col-span-2 bg-brand-bg border border-brand-border rounded-xl px-3 py-2 text-sm text-right focus:outline-none focus:border-brand-blue" placeholder="공급가(개당)" value="${v.supply || ''}">
+      <button type="button" onclick="this.closest('.ext-man-item').remove()" class="col-span-1 text-brand-gray hover:text-brand-pink text-lg leading-none" title="이 상품 삭제">✕</button>
+    </div>`;
+}
+function openExtManualOrderDialog() {
+  const old = document.getElementById('ext-manual-modal'); if (old) old.remove();
+  const inp = 'bg-brand-bg border border-brand-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-brand-blue';
+  const modal = document.createElement('div');
+  modal.id = 'ext-manual-modal';
+  modal.className = 'fixed inset-0 z-[90] flex items-center justify-center p-4';
+  modal.style.background = 'rgba(0,0,0,0.45)';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col">
+      <div class="px-6 py-4 border-b border-brand-border flex items-center justify-between">
+        <div>
+          <div class="font-bold text-base">주문 직접 입력</div>
+          <div class="text-xs text-brand-gray mt-0.5">입력한 주문은 아래 목록에 추가되고, '플레이오토에 신규주문으로 업로드 (API)'로 보낼 수 있습니다.</div>
+        </div>
+        <button onclick="document.getElementById('ext-manual-modal').remove()" class="text-brand-gray hover:text-brand-black text-xl leading-none px-2">✕</button>
+      </div>
+      <div class="p-6 flex flex-col gap-4 overflow-y-auto">
+        <div class="grid grid-cols-2 gap-3">
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">업체명 <span class="text-brand-pink">*</span></span>
+            <input id="ext-man-company" type="text" list="ext-man-company-list" value="핫트랙스" class="${inp}">
+            <datalist id="ext-man-company-list"><option value="핫트랙스"></option></datalist></label>
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">주문번호 <span class="text-brand-gray font-normal">(플레이오토 쇼핑몰주문번호)</span></span>
+            <input id="ext-man-orderno" type="text" placeholder="예: 226122500990" class="${inp}"></label>
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">수취인 이름 <span class="text-brand-pink">*</span></span>
+            <input id="ext-man-receiver" type="text" placeholder="예: 김추월" class="${inp}"></label>
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">휴대폰 <span class="text-brand-pink">*</span></span>
+            <input id="ext-man-phone" type="text" placeholder="예: 01071124047" class="${inp}"></label>
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">전화번호 <span class="text-brand-gray font-normal">(없으면 비움)</span></span>
+            <input id="ext-man-phone2" type="text" class="${inp}"></label>
+          <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">우편번호</span>
+            <input id="ext-man-zip" type="text" placeholder="주소에 (14224)가 있으면 자동 입력" class="${inp}"></label>
+        </div>
+        <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">주소 <span class="text-brand-pink">*</span> <span class="text-brand-gray font-normal">(핫트랙스 화면의 주소를 그대로 붙여넣어도 됩니다)</span></span>
+          <input id="ext-man-address" type="text" oninput="_extManualAddrInput(this)" placeholder="(14224) 경기도 광명시 사성로103번길 14 (철산동, 광복현대아파트) 104동 203호" class="${inp}"></label>
+        <label class="flex flex-col gap-1.5"><span class="text-xs font-bold">배송요청사항</span>
+          <input id="ext-man-msg" type="text" class="${inp}"></label>
+        <div class="flex flex-col gap-2">
+          <div class="grid grid-cols-12 gap-2 text-xs font-bold">
+            <span class="col-span-7">상품명 <span class="text-brand-pink">*</span></span><span class="col-span-2 text-right">수량</span><span class="col-span-2 text-right">공급가(개당)</span><span class="col-span-1"></span>
+          </div>
+          <div id="ext-man-items" class="flex flex-col gap-2">${_extManualItemRowHtml()}</div>
+          <button type="button" onclick="document.getElementById('ext-man-items').insertAdjacentHTML('beforeend', _extManualItemRowHtml())" class="self-start px-3 py-1.5 rounded-full border border-brand-border bg-white text-xs font-bold hover:bg-brand-bg">+ 상품 추가</button>
+          <div class="text-[11px] text-brand-gray">공급가를 비우면 업로드할 때 상품 매핑 / 상품 관리의 공급가를 씁니다.</div>
+        </div>
+        <div id="ext-man-msg-box" class="hidden text-sm font-semibold"></div>
+      </div>
+      <div class="px-6 py-4 border-t border-brand-border flex gap-2 justify-end">
+        <button onclick="document.getElementById('ext-manual-modal').remove()" class="px-5 py-2.5 rounded-full border border-brand-border bg-white text-sm font-bold hover:bg-brand-bg">닫기</button>
+        <button onclick="saveExtManualOrder(true)" class="px-5 py-2.5 rounded-full border border-brand-border bg-white text-sm font-bold hover:bg-brand-bg">추가하고 계속 입력</button>
+        <button onclick="saveExtManualOrder(false)" class="px-5 py-2.5 rounded-full bg-brand-black text-white text-sm font-bold hover:bg-[#333]">목록에 추가</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  setTimeout(() => { const el = document.getElementById('ext-man-orderno'); if (el) el.focus(); }, 50);
+}
+// "(14224) 경기도 ..." 형태로 붙여넣으면 우편번호를 떼어 우편번호 칸에 넣음
+function _extManualAddrInput(el) {
+  const m = String(el.value || '').match(/^\s*\(?\s*(\d{5})\s*\)\s*(.*)$/);
+  if (!m) return;
+  const zip = document.getElementById('ext-man-zip');
+  if (zip) zip.value = m[1];
+  el.value = m[2].replace(/\(\s*\)\s*$/, '').trim();
+}
+function _extManualMsg(text, tone) {
+  const el = document.getElementById('ext-man-msg-box');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'text-sm font-semibold ' + (tone === 'error' ? 'text-brand-pink' : 'text-brand-green');
+}
+function _extManualDoSave(company, newRows, keepOpen) {
+  const cur = _loadExternalOrderUpload();
+  const same = cur && cur.rows && cur.rows.length && String(cur.shopHint || '') === company;
+  const payload = same ? cur : { fileName: company + ' 직접 입력', sheetName: '', shopHint: company, rows: [] };
+  payload.rows = payload.rows.concat(newRows);
+  payload.savedAt = new Date().toISOString();
+  try { localStorage.setItem(EXT_UPLOAD_KEY, JSON.stringify(payload)); } catch(_) {}
+  _renderExternalOrderUpload(payload);
+  _extUploadMsg(`${company} 주문 ${newRows.length}건을 추가했습니다 (목록 총 ${payload.rows.length}건). '플레이오토에 신규주문으로 업로드 (API)'로 보내 주세요.`, 'ok');
+  if (keepOpen) {
+    ['ext-man-orderno','ext-man-receiver','ext-man-phone','ext-man-phone2','ext-man-zip','ext-man-address','ext-man-msg'].forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
+    const items = document.getElementById('ext-man-items'); if (items) items.innerHTML = _extManualItemRowHtml();
+    _extManualMsg(`추가했습니다 (목록 총 ${payload.rows.length}건). 다음 주문을 입력하세요.`, 'ok');
+    const f = document.getElementById('ext-man-orderno'); if (f) f.focus();
+  } else {
+    const m = document.getElementById('ext-manual-modal'); if (m) m.remove();
+  }
+}
+function saveExtManualOrder(keepOpen) {
+  const val = id => String(document.getElementById(id)?.value || '').trim();
+  const company = val('ext-man-company');
+  const orderNo = val('ext-man-orderno');
+  const receiver = val('ext-man-receiver');
+  const phone = val('ext-man-phone');
+  const phone2 = val('ext-man-phone2');
+  let zip = val('ext-man-zip');
+  let address = val('ext-man-address');
+  const am = address.match(/^\(?\s*(\d{5})\s*\)\s*(.*)$/);
+  if (am) { if (!zip) zip = am[1]; address = am[2].trim(); }
+  const msg = val('ext-man-msg');
+  const items = Array.from(document.querySelectorAll('#ext-man-items .ext-man-item')).map(el => ({
+    name: String(el.querySelector('.ext-man-name')?.value || '').trim(),
+    qty: Math.max(1, Number(el.querySelector('.ext-man-qty')?.value) || 1),
+    supply: Number(el.querySelector('.ext-man-supply')?.value) || 0,
+  })).filter(it => it.name);
+  const miss = [];
+  if (!company) miss.push('업체명');
+  if (!receiver) miss.push('수취인 이름');
+  if (!phone) miss.push('휴대폰');
+  if (!address) miss.push('주소');
+  if (!items.length) miss.push('상품명');
+  if (miss.length) { _extManualMsg('입력해 주세요: ' + miss.join(', '), 'error'); return; }
+
+  const cur = _loadExternalOrderUpload();
+  // 같은 주문번호가 이미 목록에 있으면 중복 입력 방지
+  if (orderNo && cur && cur.rows && cur.rows.some(r => String(r.shipNo || '').replace(/-\d+$/, '') === orderNo && String(cur.shopHint || '') === company)) {
+    _extManualMsg(`주문번호 ${orderNo}은(는) 이미 목록에 있습니다.`, 'error'); return;
+  }
+  // 한 주문에 상품이 여러 개면 플레이오토 주문번호가 겹치지 않게 -2, -3 을 붙임
+  const newRows = items.map((it, i) => ({
+    receiver, invoice: '', phone, company, phone2, zip, address,
+    qty: it.qty, supply: it.supply, itemName: it.name,
+    freight: '', payment: '', shipNo: orderNo ? (i === 0 ? orderNo : orderNo + '-' + (i + 1)) : '', msg,
+  }));
+
+  const other = cur && cur.rows && cur.rows.length && String(cur.shopHint || '') !== company;
+  if (other) {
+    const label = cur.shopHint ? cur.shopHint + ' 직접 입력' : (cur.fileName || '외부업체 주문');
+    showAppConfirm('목록 바꾸기',
+      `아래 목록에 다른 주문(${label}) ${cur.rows.length}건이 있습니다.\n\n플레이오토에는 한 번에 한 쇼핑몰로만 보낼 수 있어서, 기존 목록을 지우고 ${company} 주문으로 새로 시작합니다. 기존 주문을 아직 플레이오토에 올리지 않았다면 '취소'를 누르고 먼저 업로드해 주세요.`,
+      () => { try { localStorage.removeItem(EXT_UPLOAD_KEY); } catch(_) {} _extManualDoSave(company, newRows, keepOpen); });
+    return;
+  }
+  _extManualDoSave(company, newRows, keepOpen);
+}
+
 // 송장 미매칭 행의 사유 (품절/단종 등) — 송장번호 대신 회신 엑셀에 들어감
 function _extNotePresets() { return ['품절', '단종', '재고부족', '출고지연', '주문취소']; }
 function _extRowInvoiceOrNote(r) {
@@ -20662,11 +20811,14 @@ function _paFindProductMapping(itemName) {
 
 function _loadPaUploadEndpoint() { return localStorage.getItem(PA_UPLOAD_ENDPOINT_KEY) || '/order/add'; }
 function _savePaUploadEndpoint(v) { try { localStorage.setItem(PA_UPLOAD_ENDPOINT_KEY, String(v || '').trim() || '/order/add'); } catch(_) {} }
+// 직접 입력한 주문(핫트랙스 등)은 업체별로 쇼핑몰 선택을 따로 기억 — 서울리빙 메일 주문의 쇼핑몰 설정과 섞이지 않게
+let _paUploadHint = '';
+function _paUploadShopKey() { return PA_UPLOAD_SHOP_KEY + (_paUploadHint ? ':' + _paUploadHint : ''); }
 function _loadPaUploadShop() {
-  try { return JSON.parse(localStorage.getItem(PA_UPLOAD_SHOP_KEY) || '{}') || {}; } catch(_) { return {}; }
+  try { return JSON.parse(localStorage.getItem(_paUploadShopKey()) || '{}') || {}; } catch(_) { return {}; }
 }
 function _savePaUploadShop(cd, id) {
-  try { localStorage.setItem(PA_UPLOAD_SHOP_KEY, JSON.stringify({ cd: cd || '', id: id || '' })); } catch(_) {}
+  try { localStorage.setItem(_paUploadShopKey(), JSON.stringify({ cd: cd || '', id: id || '' })); } catch(_) {}
 }
 
 // 기본 쇼핑몰 해결 — 저장된 값이 없으면 캐시에서 "서울리빙"을 찾아 기본값으로 사용
@@ -20674,6 +20826,14 @@ function _paResolveDefaultShop() {
   const stored = _loadPaUploadShop();
   if (stored.cd && stored.id) return stored;
   const shops = (typeof _paGetShops === 'function' ? _paGetShops() : []) || [];
+  if (_paUploadHint) {
+    // 업체명(예: 핫트랙스)이 들어간 쇼핑몰 — 수동 쇼핑몰 우선. 없으면 비워 두고 사용자가 고르게 함
+    const hn = String(_paUploadHint).replace(/\s+/g, '').toLowerCase();
+    const cands = shops.filter(s => String(s.shop_name || '').replace(/\s+/g, '').toLowerCase().includes(hn));
+    const m = cands.find(s => /\(수동\)/.test(String(s.shop_name || '')) || /^Z\d+/.test(String(s.shop_cd || ''))) || cands[0];
+    if (m) return { cd: m.shop_cd || '', id: m.shop_id || m.seller_id || _paGuessShopId(m.shop_name) || '' };
+    return { cd: '', id: '' };
+  }
   const match = shops.find(s => {
     const name = String(s.shop_name || '').trim();
     if (name === '서울리빙' || name === '서울리빙(수동)') return true;
@@ -20851,6 +21011,7 @@ function _extRowToPaOrder(r, shop, defaults, idx) {
 function openPaUploadDialog() {
   const payload = _loadExternalOrderUpload();
   if (!payload || !payload.rows || !payload.rows.length) { showAppAlert('업로드 필요', '먼저 외부업체 주문 엑셀을 업로드해 주세요.', 'warn'); return; }
+  _paUploadHint = String(payload.shopHint || '').trim();
 
   const haveKey = !!(typeof _loadPaKey === 'function' && _loadPaKey());
   const haveAuth = !!(typeof _loadPaAuth === 'function' && _loadPaAuth());
