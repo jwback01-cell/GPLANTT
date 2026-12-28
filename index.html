@@ -20884,7 +20884,7 @@ function _paResolveDefaultShop() {
     const cands = shops.filter(s => String(s.shop_name || '').replace(/\s+/g, '').toLowerCase().includes(hn));
     // /order/add 는 플레이오토 '직접입력(수동) 쇼핑몰'만 받는다(e2056) — 연동 쇼핑몰(예: 교보문고 핫트랙스 B694)은 고르지 않음
     const m = cands.find(s => /\(수동\)|수동쇼핑몰|직접입력/.test(String(s.shop_name || '')) || /^Z\d+/.test(String(s.shop_cd || '')));
-    if (m) return { cd: m.shop_cd || '', id: m.shop_id || m.seller_id || _paGuessShopId(m.shop_name) || '' };
+    if (m) return { cd: m.shop_cd || '', id: m.shop_id || m.seller_id || _paShopIdOverride(m.shop_cd) || _paGuessShopId(m.shop_name) || '' };
     return { cd: '', id: '' };
   }
   const match = shops.find(s => {
@@ -21405,6 +21405,9 @@ async function submitPaNewOrders() {
                    || (errorCode ? `error_code: ${errorCode}` : '')
                    || (!isSuccess && res.ok ? 'uniq/bundle_no 없음' : '')
                    || (!res.ok ? `HTTP ${res.status}` : '');
+      if (/존재하지 않는 쇼핑몰계정/.test(entry.message)) {
+        entry.message += ` → custom_shop_id(${body.custom_shop_id || ''})가 플레이오토 쇼핑몰 계정 ID와 다릅니다. 플레이오토 '쇼핑몰 계정 관리'에서 그 쇼핑몰 이름 위에 파란 글씨로 보이는 아이디를 위 custom_shop_id 칸에 입력하세요(한 번 입력하면 기억됩니다).`;
+      }
       if (String(errorCode) === 'e2056' || /직접입력한 쇼핑몰/.test(entry.message)) {
         entry.message += ' → 선택한 쇼핑몰은 플레이오토 연동 쇼핑몰이라 API로 주문을 넣을 수 없습니다. 플레이오토에 직접입력(수동) 쇼핑몰(예: 핫트랙스(수동))을 만들고 위 쇼핑몰 선택에서 그 쇼핑몰을 고르세요.';
       }
@@ -21506,6 +21509,18 @@ function _paGuessShopId(shopName) {
 }
 
 // 쇼핑몰 드롭다운 선택 → custom_shop_cd / custom_shop_id 자동 채움
+// 쇼핑몰별 계정 ID(custom_shop_id) 기억 — 플레이오토 쇼핑몰 목록 API는 계정 ID를 주지 않아 이름으로 추정하는데,
+//   수동 쇼핑몰의 계정 ID가 이름과 다르면(예: 핫트랙스(수동)의 ID = 플레이오토에 등록한 아이디) '존재하지 않는 쇼핑몰계정'(e1403/403)이 난다.
+//   사용자가 한 번 직접 고쳐 입력하면 shop_cd 기준으로 기억해 다음부터 자동으로 채운다.
+const PA_SHOP_ID_BY_CD_KEY = 'gplan_pa_shop_id_by_cd_v1';
+function _paShopIdOverride(cd) {
+  if (!cd) return '';
+  try { return String((JSON.parse(localStorage.getItem(PA_SHOP_ID_BY_CD_KEY) || '{}') || {})[cd] || ''); } catch(_) { return ''; }
+}
+function _paRememberShopId(cd, id) {
+  if (!cd || !id) return;
+  try { const m = JSON.parse(localStorage.getItem(PA_SHOP_ID_BY_CD_KEY) || '{}') || {}; m[cd] = id; localStorage.setItem(PA_SHOP_ID_BY_CD_KEY, JSON.stringify(m)); } catch(_) {}
+}
 function _paUploadShopSelected() {
   const sel = document.getElementById('pa-upload-shop-select');
   const cdInput = document.getElementById('pa-upload-shop-cd');
@@ -21514,7 +21529,7 @@ function _paUploadShopSelected() {
   const opt = sel.options[sel.selectedIndex];
   if (!opt) return;
   const cd = opt.getAttribute('data-cd') || '';
-  let id = opt.getAttribute('data-id') || '';
+  let id = opt.getAttribute('data-id') || _paShopIdOverride(cd);
   // API가 shop_id를 안 주는 경우가 많음 — 쇼핑몰명에서 "(수동)" 떼어내 추정
   if (!id) {
     const label = opt.textContent || '';
@@ -21533,6 +21548,7 @@ function _paUploadShopEdited() {
   const cd = String(document.getElementById('pa-upload-shop-cd')?.value || '').trim();
   const id = String(document.getElementById('pa-upload-shop-id')?.value || '').trim();
   _savePaUploadShop(cd, id);
+  _paRememberShopId(cd, id);
   _paUploadRefreshPreview();
 }
 
