@@ -20830,7 +20830,8 @@ function _paResolveDefaultShop() {
     // 업체명(예: 핫트랙스)이 들어간 쇼핑몰 — 수동 쇼핑몰 우선. 없으면 비워 두고 사용자가 고르게 함
     const hn = String(_paUploadHint).replace(/\s+/g, '').toLowerCase();
     const cands = shops.filter(s => String(s.shop_name || '').replace(/\s+/g, '').toLowerCase().includes(hn));
-    const m = cands.find(s => /\(수동\)/.test(String(s.shop_name || '')) || /^Z\d+/.test(String(s.shop_cd || ''))) || cands[0];
+    // /order/add 는 플레이오토 '직접입력(수동) 쇼핑몰'만 받는다(e2056) — 연동 쇼핑몰(예: 교보문고 핫트랙스 B694)은 고르지 않음
+    const m = cands.find(s => /\(수동\)|수동쇼핑몰|직접입력/.test(String(s.shop_name || '')) || /^Z\d+/.test(String(s.shop_cd || '')));
     if (m) return { cd: m.shop_cd || '', id: m.shop_id || m.seller_id || _paGuessShopId(m.shop_name) || '' };
     return { cd: '', id: '' };
   }

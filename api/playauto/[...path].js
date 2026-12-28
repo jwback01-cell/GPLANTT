@@ -44,6 +44,16 @@ async function getToken(apiKey, authKey, force = false) {
 }
 
 // PlayAuto 본문 오류 감지: {error_code: 'e1403'|401..., messages:[...]} (error_code 0/200 은 정상)
+// 인증(토큰) 자체가 거부된 응답인지 — 이런 경우에만 다른 Authorization 형식으로 재시도한다.
+//   (e2056 같은 업무 오류까지 재시도하면 마지막 시도의 "인증토큰 누락" 메시지가 진짜 원인을 덮어버림)
+function _paIsAuthFail(status, d) {
+  if (status === 401 || status === 403) return true;
+  if (!d || typeof d !== 'object') return false;
+  const c = String(d.error_code == null ? '' : d.error_code);
+  if (c === '401' || c === '403') return true;
+  const msg = Array.isArray(d.messages) ? d.messages.join(' ') : String(d.message || '');
+  return /인증토큰|Authorization|토큰이 (만료|유효)/i.test(msg);
+}
 function _paBodyError(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
   const c = d.error_code;
@@ -131,7 +141,7 @@ export default async function handler(req, res) {
 
     diag.attempts.push({
       name: attemptName,
-      authPrefix: authHeaderValue ? authHeaderValue.split(' ')[0] : 'none',
+      authPrefix: authHeaderValue ? (authHeaderValue.includes(' ') ? authHeaderValue.split(' ')[0] : '(raw)') : 'none',
       outgoing: {
         method: req.method,
         url: upstreamUrl,
@@ -203,6 +213,13 @@ export default async function handler(req, res) {
         if (result.status >= 200 && result.status < 300 && !_paBodyError(result.data)) {
           _setDiagHeaders(diag);
           return res.status(result.status).json(result.data);
+        }
+        // 인증은 통과했고 PlayAuto 가 업무 오류(예: e2056 직접입력 쇼핑몰만 가능)를 돌려준 경우 — 그 응답을 그대로 전달
+        if (!_paIsAuthFail(result.status, result.data)) {
+          _setDiagHeaders(diag);
+          const out = (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) ? { ...result.data } : { data: result.data };
+          if (!out.error) out.error = _paBodyError(result.data) || ('HTTP ' + result.status);
+          return res.status(result.status).json(out);
         }
       }
     }
