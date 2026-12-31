@@ -23513,8 +23513,25 @@ async function _relayPublish() {
     if (!info || !info.url || !info.token) return;
     const cur = _relayInfo();
     if (cur && cur.url === info.url && cur.token === info.token) return;
+    // 보호 장치: 이 PC 의 IP 가 플레이오토 허용 IP 가 아니면 등록하지 않음
+    //  (허용 안 된 PC 가 주소를 덮어쓰면 다른 PC 들의 플레이오토 연동이 모두 막히기 때문)
+    const key = (typeof _loadPaKey === 'function') ? _loadPaKey() : '', auth = (typeof _loadPaAuth === 'function') ? _loadPaAuth() : '';
+    if (key && auth) {
+      try {
+        const t = await fetch('/api/playauto/shops', { headers: { 'x-pa-key': key, 'x-pa-auth': auth, 'Accept': 'application/json' }, cache: 'no-store' });
+        const txt = await t.text();
+        if (/e1403|허용되지 않은 IP/.test(txt)) {
+          if (!_relayPublish._warned) {
+            _relayPublish._warned = true;
+            console.warn('[중계] 이 PC IP(' + (info.ip || '?') + ')는 플레이오토 허용 IP가 아니라 중계 PC로 등록하지 않습니다.');
+            try { showAppAlert('중계 PC로 등록하지 않음', '이 PC의 공인 IP(' + (info.ip || '확인 실패') + ')가 플레이오토 허용 IP에 없습니다.\n\n플레이오토 → API 설정의 허용 IP에 이 IP를 추가한 뒤 새로고침하면 이 PC가 중계 PC로 등록됩니다.\n(지금은 기존 중계 PC를 그대로 사용합니다.)', 'warn'); } catch (_) {}
+          }
+          return;
+        }
+      } catch (_) {}
+    }
     localStorage.setItem(GPLAN_RELAY_KEY, JSON.stringify({ url: info.url, token: info.token, ip: info.ip || '', at: new Date().toISOString() }));
-    console.log('[중계] 사무실 PC 중계 주소 등록:', info.url);
+    console.log('[중계] 이 PC를 중계 PC로 등록:', info.url, '(IP ' + (info.ip || '?') + ')');
   } catch (_) {}
 }
 if (_isOfficeLocal()) { setTimeout(_relayPublish, 8000); setInterval(_relayPublish, 60000); }
