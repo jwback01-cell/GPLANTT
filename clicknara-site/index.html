@@ -2891,7 +2891,7 @@ function renderEventCalc() {
         ${cell(c.first)}
         <td class="px-1 py-0.5 border border-brand-border"><input type="text" inputmode="numeric" value="${c.cardDc?_evFmt(c.cardDc):''}" onchange="evEditRow(${i},'cardCap',this.value)" class="${inp} text-right w-full" title="카드 최대 할인 한도 — 값을 입력하면 그 이하로 제한됩니다(미입력 시 10만)"></td>
         ${isEbay ? `<td class="px-2 py-1 text-right tabular-nums border border-brand-border bg-brand-bg/30" title="멤버십할인액 = 최종혜택가 × 멤버십%">${_evFmt(c.memberDc)}</td>` : ''}
-        <td class="px-1 py-0.5 border border-brand-border bg-brand-blue-light/20"><input type="text" inputmode="numeric" value="${c.benefit?_evFmt(c.benefit):''}" onchange="evEditRow(${i},'benefit',this.value)" class="${inp} text-right w-full font-bold text-brand-blue" title="여기에 최종혜택가를 입력하면 노출가가 역산됩니다"></td>
+        <td class="px-1 py-0.5 border border-brand-border bg-brand-blue-light/20"><input type="text" inputmode="numeric" value="${c.benefit?_evFmt(c.benefit):''}" onpaste="evPaste(event,${i},'benefit')" onchange="evEditRow(${i},'benefit',this.value)" class="${inp} text-right w-full font-bold text-brand-blue" title="여기에 최종혜택가를 입력하면 노출가가 역산됩니다. 엑셀에서 여러 셀을 복사해 붙여넣으면 아래 행까지 채워집니다"></td>
         ${cell(c.catFee)}${cell(c.cpnFee)}${cell(c.selSeller)}${cell(c.cardSeller)}
         <td class="px-2 py-1 text-right font-bold tabular-nums border border-brand-border bg-brand-bg/30">${_evFmt(c.settle)}</td>
         <td class="px-1 py-0.5 border border-brand-border"><input type="text" inputmode="numeric" value="${_effPromo?_evFmt(_effPromo):''}" onpaste="evPaste(event,${i},'promo')" onchange="evEditRow(${i},'promo',this.value)" class="${inp} text-right w-full" title="${_sheetPromo!=null?'기존세팅값 시트 K열 자동 반영':''}"></td>
@@ -2915,21 +2915,28 @@ function evSetField(f,v){ const o=_evLoad(); const e=_evActive(o); e[f]=v; _evSa
 function evSetRate(k,v){ const o=_evLoad(); const e=_evActive(o); e.rates[k]=_evNum(v); _evSave(o); renderEventCalc(); }
 function evAddRow(){ const o=_evLoad(); _evActive(o).rows.push({id:_evUid(),model:'',orig:0,disp:0,promo:0}); _evSave(o); renderEventCalc(); }
 function evDelRow(i){ const o=_evLoad(); _evActive(o).rows.splice(i,1); _evSave(o); renderEventCalc(); }
+// 최종혜택가 → 노출가 역산. 할인이 한도(쿠폰·카드)에 걸리거나 5만원 미만이라 할인이 없는 경우까지 각각 추정한 뒤,
+// 실제 계산식(_evCalcRow)으로 주변 값을 확인해 목표에 가장 가까운 노출가를 고른다.
+function _evDispFromBenefit(row, r, target){
+  const md=(r.md||0)/100, sel=(r.sel||0)/100, card=(r.card||0)/100, member=(r.membership||0)/100;
+  const cap=(own,all,def)=>(own!=null && own!=='') ? Number(own) : (Number(all)>0 ? Number(all) : def);   // _evCalcRow 와 같은 우선순위
+  const selCap=cap(row.selCap, r.capCoupon, 1000000), cardCap=cap(row.cardCap, r.capCard, 100000);
+  const base=target/((1-member)||1), s=(1-sel)||1, k=(1-card)||1;
+  const listings=[ base/s/k, base/k+selCap, (base+cardCap)/s, base+cardCap+selCap, base ];   // 한도 없음 / 쿠폰한도 / 카드한도 / 둘 다 한도 / 할인 없음
+  let best=0, bd=Infinity;
+  for(const l of listings){
+    const guess=Math.round(l*(1-md));
+    for(let d=Math.max(0,guess-150); d<=guess+150; d++){ const diff=Math.abs(_evCalcRow({...row,disp:d}, r).benefit-target); if(diff<bd){ bd=diff; best=d; } if(diff===0) return best; }
+  }
+  return best;
+}
 function evEditRow(i,field,val){
   const o=_evLoad(); const e=_evActive(o);
   let row=e.rows[i];
   if(!row){ row={id:_evUid(),model:'',orig:0,disp:0,promo:0}; e.rows[i]=row; }   // 빈 표의 첫 칸 입력 → 행 생성
   if(field==='benefit'){
-    // 최종혜택가 입력 → 노출가 역산 (최종혜택가 = 등재가×(1-선택)×(1-카드), 노출가 = 등재가×(1-MD))
     const target=_evNum(val);
-    if(target>0){
-      const r=e.rates, md=(r.md||0)/100, sel=(r.sel||0)/100, card=(r.card||0)/100, member=(r.membership||0)/100;
-      // 초기 추정에 멤버십까지 반영(이베이): 최종혜택가 ≈ 등재가×(1-선택)×(1-카드)×(1-멤버십), 노출가 = 등재가×(1-MD)
-      let disp=Math.round(target*(1-md)/(((1-sel)||1)*((1-card)||1)*((1-member)||1)));
-      let best=disp, bd=Infinity;
-      for(let d=Math.max(0,disp-150); d<=disp+150; d++){ const c=_evCalcRow({...row,disp:d}, r); const diff=Math.abs(c.benefit-target); if(diff<bd){ bd=diff; best=d; } if(diff===0) break; }
-      row.disp=best;
-    }
+    if(target>0) row.disp=_evDispFromBenefit(row, e.rates, target);
   } else if(field==='selCap' || field==='cardCap'){
     const t=String(val==null?'':val).trim();
     row[field] = (t==='') ? '' : _evNum(t);   // 빈값 = 한도 없음(기본값 사용)
@@ -2951,6 +2958,10 @@ function evPaste(e, startIdx, startField){
   const newRow=()=>({id:_evUid(),model:'',orig:0,disp:0,promo:0});
   matrix.forEach((cols,r)=>{
     let row=ev.rows[startIdx+r]; if(!row){ row=newRow(); ev.rows[startIdx+r]=row; }
+    if(startField==='benefit'){   // 최종혜택가 세로 붙여넣기 → 행마다 노출가 역산 (빈 칸·숫자 아닌 값은 그 행을 그대로 둠)
+      const target=_evNum(cols[0]); if(target>0) row.disp=_evDispFromBenefit(row, ev.rates, target);
+      return;
+    }
     if(startCol>=0){
       for(let c=0;c<cols.length;c++){ const f=order[startCol+c]; if(!f) continue; const raw=String(cols[c]||'').trim(); if(raw==='' && f!=='model') continue; row[f]= (f==='model')? raw : _evNum(raw); }
     } else {
@@ -2958,7 +2969,7 @@ function evPaste(e, startIdx, startField){
     }
   });
   // 붙여넣은 행에 기존세팅값 매칭 반영 — 모델명=L열, 기존가=J열
-  for(let r=0;r<matrix.length;r++){ const row=ev.rows[startIdx+r]; if(row && row.model) _evApplyModelLookup(row); }
+  if(startField!=='benefit') for(let r=0;r<matrix.length;r++){ const row=ev.rows[startIdx+r]; if(row && row.model) _evApplyModelLookup(row); }
   for(let i=0;i<ev.rows.length;i++){ if(!ev.rows[i]) ev.rows[i]=newRow(); }
   _evSave(o); renderEventCalc();
 }

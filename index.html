@@ -12539,6 +12539,7 @@ async function loadTodosFromDB() {
 async function _rolloverOverdueTodos() {
   const now = new Date();
   const todayKey = _makeDateKey(now);
+  _todoRolloverDay = todayKey;
   const todayDue = _makeDueText(now);
   const tasks = [];
 
@@ -12564,6 +12565,22 @@ async function _rolloverOverdueTodos() {
     await Promise.allSettled(tasks);
   }
 }
+
+// 페이지를 켜 둔 채 날짜가 바뀌면(자정 넘김) 롤오버가 안 돌던 문제 — 1분마다/화면 복귀 시 날짜 변경을 확인해 다시 이월
+let _todoRolloverDay = '';
+async function _todoCheckDayChange() {
+  try {
+    if (!_todoRolloverDay) return;                       // 아직 첫 로드 전
+    if (_makeDateKey(new Date()) === _todoRolloverDay) return;
+    await _rolloverOverdueTodos();
+    try { renderTodoList(); } catch (_) {}
+    try { renderDashboardTodos(); } catch (_) {}
+    try { if (typeof renderCalendar === 'function') renderCalendar(); } catch (_) {}
+  } catch (e) { console.warn('[todo-rollover] 날짜 변경 확인 실패', e); }
+}
+setInterval(_todoCheckDayChange, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') _todoCheckDayChange(); });
+window.addEventListener('focus', _todoCheckDayChange);
 
 async function insertTodoDB(item) {
   const { data: { user } } = await _supabase.auth.getUser();
